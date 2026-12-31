@@ -13,12 +13,12 @@ export function SignInForm({ localEmail }: { localEmail: boolean }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  async function oauth(provider: 'google' | 'kakao') {
+  async function oauth(provider: 'google' | 'custom:kakao') {
     setBusy(true);
     setError('');
     try {
       const { error } = await browserAuth().auth.signInWithOAuth({
-        provider, options: { redirectTo: `${siteOrigin}/auth/callback`, ...(provider === 'kakao' ? { scopes: 'profile_nickname' } : {}) },
+        provider, options: { redirectTo: `${siteOrigin}/auth/callback`, ...(provider === 'custom:kakao' ? { scopes: 'profile_nickname' } : {}) },
       });
       if (error) throw error;
     } catch {
@@ -46,7 +46,7 @@ export function SignInForm({ localEmail }: { localEmail: boolean }) {
   return <>
     <div className="provider-buttons">
       <Button variant="secondary" disabled={busy} onClick={() => void oauth('google')}><span className="google-g" aria-hidden>G</span> Continue with Google</Button>
-      <Button variant="secondary" disabled={busy} onClick={() => void oauth('kakao')}><MessageCircle size={17} aria-hidden /> Continue with Kakao</Button>
+      <Button variant="secondary" disabled={busy} onClick={() => void oauth('custom:kakao')}><MessageCircle size={17} aria-hidden /> Continue with Kakao</Button>
     </div>
     {localEmail && <form onSubmit={emailSignIn} className="local-sign-in">
       <p className="signin-divider">Local development</p>
