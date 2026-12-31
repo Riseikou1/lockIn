@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 import secrets
-import shlex
 import subprocess
 from urllib.parse import urlsplit, urlunsplit
 
@@ -24,14 +23,15 @@ def main() -> None:
     if not args.refresh and (api_env.exists() or web_env.exists()):
         parser.error("local env files already exist; use --refresh to replace them")
 
-    status = subprocess.run([*CLI, "status", "--output-format", "env"], cwd=ROOT, check=True, stdout=subprocess.PIPE, text=True)
-    values = {}
-    for line in status.stdout.splitlines():
-        key, separator, value = line.strip().partition("=")
-        if separator and key.isupper():
-            words = shlex.split(value)
-            if len(words) == 1:
-                values[key] = words[0]
+    status = subprocess.run([*CLI, "status", "-o", "json"], cwd=ROOT, stdout=subprocess.PIPE, text=True)
+    if status.returncode:
+        parser.error("could not read local Supabase status; check that the stack is running")
+    try:
+        values = json.loads(status.stdout)
+    except json.JSONDecodeError:
+        parser.error("the Supabase CLI returned invalid JSON status")
+    if not isinstance(values, dict):
+        parser.error("the Supabase CLI returned an unexpected JSON status")
 
     supabase = values.get("API_URL", "")
     db_url = values.get("DB_URL", "")
