@@ -1,0 +1,102 @@
+import json
+from typing import AsyncIterator, BinaryIO
+from urllib.parse import urlencode, urlsplit
+
+import httpx
+from pydantic import ValidationError
+from starlette.concurrency import run_in_threadpool
+
+from .config import BUCKET, Settings
+from .errors import AppError, StorageError
+from .models import Download, Profile
+from .validation import ValidatedFile
+
+
+class Supabase:
+    def __init__(self, settings: Settings, client: httpx.AsyncClient) -> None:
+        self.settings = settings
+        self.client = client
+        self.public_key = settings.supabase_public_key.get_secret_value()
+        key = settings.supabase_storage_key.get_secret_value()
+        self.write_headers = {"apikey": key}
+        if key.startswith("eyJ"):
+            self.write_headers["Authorization"] = f"Bearer {key}"
+
+    def user_headers(self, token: str) -> dict[str, str]:
+        return {"apikey": self.public_key, "Authorization": f"Bearer {token}"}
+
+    async def profile(self, token: str) -> Profile:
+        try:
+            response = await self.client.get("/auth/v1/user", headers=self.user_headers(token))
+            if response.status_code in {400, 401, 403, 404}:
+                raise AppError(401, "unauthorized", "Sign in again to continue.")
+            response.raise_for_status()
+            body = response.json()
+            if body.get("role") != "authenticated" or body.get("is_anonymous"):
+                raise AppError(401, "unauthorized", "Sign in to continue.")
+            return Profile(id=body["id"], email=body.get("email"), provider=body.get("app_metadata", {}).get("provider"))
+        except (httpx.HTTPError, ValueError, KeyError, AttributeError, ValidationError):
+            raise AppError(503, "auth_unavailable", "Sign-in verification is temporarily unavailable.") from None
+
+    async def storage(self, method: str, path: str, *, allowed: tuple[int, ...] = (),
+                      headers: dict | None = None, **kwargs) -> httpx.Response:
+        try:
+            response = await self.client.request(method, f"/storage/v1{path}",
+                                                 headers=self.write_headers if headers is None else headers, **kwargs)
+            if not response.is_success and response.status_code not in allowed:
+                raise StorageError
+            return response
+        except httpx.HTTPError:
+            raise StorageError from None
+
+    async def write(self, key: str, source: BinaryIO, upload: ValidatedFile) -> None:
+        async def body() -> AsyncIterator[bytes]:
+            while chunk := await run_in_threadpool(source.read, 1024 * 256):
+                yield chunk
+
+        response = await self.storage("POST", f"/object/{BUCKET}/{key}", headers={
+            **self.write_headers, "content-type": upload.media_type,
+            "content-length": str(upload.size), "x-upsert": "false",
+        }, content=body(), allowed=(400, 409))
+        if not response.is_success:
+            # Storage has used both 400 and 409 for immutable-object conflicts.
+            try:
+                detail = response.json()
+                if str(detail.get("statusCode")) != "409" and detail.get("error") not in {"Duplicate", "ResourceAlreadyExists"}:
+                    raise StorageError
+            except (ValueError, AttributeError):
+                raise StorageError from None
+        if not await self.exists_verified(key, upload):
+            raise StorageError
+
+    async def exists_verified(self, key: str, upload: ValidatedFile) -> bool:
+        response = await self.storage("GET", f"/object/info/{BUCKET}/{key}", allowed=(404,))
+        if response.status_code == 404:
+            return False
+        try:
+            info = response.json()
+            content_type = info.get("content_type", info.get("contentType", ""))
+            if int(info["size"]) != upload.size or content_type.split(";")[0] != upload.media_type:
+                raise StorageError
+        except (ValueError, KeyError, AttributeError, TypeError):
+            raise StorageError from None
+        return True
+
+    async def remove(self, key: str) -> None:
+        await self.storage("DELETE", f"/object/{BUCKET}", json={"prefixes": [key]})
+
+    async def signed_download(self, token: str, key: str, name: str) -> Download:
+        seconds = self.settings.download_ttl_seconds
+        response = await self.storage("POST", f"/object/sign/{BUCKET}/{key}",
+                                      headers=self.user_headers(token), json={"expiresIn": seconds},
+                                      allowed=(400, 403, 404))
+        if not response.is_success:
+            raise AppError(404, "file_unavailable", "This file is no longer available for download.")
+        try:
+            path = urlsplit(response.json()["signedURL"])
+            if path.scheme or path.netloc or path.path != f"/object/sign/{BUCKET}/{key}" or not path.query or path.fragment:
+                raise StorageError
+        except (json.JSONDecodeError, KeyError, ValueError, TypeError):
+            raise StorageError from None
+        suffix = urlencode({"download": name})
+        return Download(url=f"{self.settings.supabase_url}/storage/v1{path.path}?{path.query}&{suffix}", expires_in=seconds)

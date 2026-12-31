@@ -1,0 +1,228 @@
+"""Real PostgreSQL, GoTrue, PostgREST and Storage. Fault tests replace one Storage client method."""
+import asyncio
+import os
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from uuid import uuid4
+
+import httpx
+import psycopg
+import pytest
+from fastapi.testclient import TestClient
+
+from ai_buddy.config import BUCKET, Settings
+from ai_buddy.errors import StorageError
+from ai_buddy.main import create_app
+from ai_buddy.maintenance import reconcile
+from ai_buddy.supabase import Supabase
+
+pytestmark = [pytest.mark.integration, pytest.mark.skipif(os.environ.get("RUN_SUPABASE_INTEGRATION") != "1",
+                                                         reason="set RUN_SUPABASE_INTEGRATION=1 for a disposable local stack")]
+
+
+@dataclass(repr=False)
+class LiveStack:
+    parts: tuple
+
+
+@pytest.fixture
+def live():
+    settings = Settings(max_upload_bytes=1024)
+    assert settings.supabase_url.startswith(("http://127.0.0.1:", "http://localhost:")), "Use a disposable local stack"
+    public = settings.supabase_public_key.get_secret_value()
+    admin = settings.supabase_storage_key.get_secret_value()
+    admin_headers = {"apikey": admin}
+    if admin.startswith("eyJ"):
+        admin_headers["Authorization"] = f"Bearer {admin}"
+    accounts = []
+    with httpx.Client(base_url=settings.supabase_url) as supa, TestClient(create_app(settings)) as api:
+        def sign_in(email, password):
+            return supa.post("/auth/v1/token", params={"grant_type": "password"}, headers={"apikey": public},
+                             json={"email": email, "password": password}).raise_for_status().json()["access_token"]
+        try:
+            for _ in range(2):
+                email = f"integration-{uuid4().hex}@example.com"
+                password = f"Local-{uuid4().hex}"
+                user = supa.post("/auth/v1/admin/users", headers=admin_headers,
+                                 json={"email": email, "password": password, "email_confirm": True}).raise_for_status().json()
+                accounts.append((user["id"], {"Authorization": f"Bearer {sign_in(email, password)}", "apikey": public}, email, password))
+            yield LiveStack((api, supa, accounts, sign_in, admin_headers))
+        finally:
+            for user_id, headers, *_ in accounts:
+                result = api.get("/v1/courses", headers=headers).raise_for_status()
+                for course in result.json():
+                    api.delete(f"/v1/courses/{course['id']}", headers=headers).raise_for_status()
+                supa.delete(f"/auth/v1/admin/users/{user_id}", headers=admin_headers).raise_for_status()
+
+
+def create(api, headers, title="Biology"):
+    response = api.post("/v1/courses", headers=headers, json={"title": title, "description": "Lab readings"})
+    assert response.status_code == 201, response.text
+    return f"/v1/courses/{response.json()['id']}"
+
+
+def put(api, course, headers, upload_id, content=b"Week one notes.\n", name="notes.txt"):
+    return api.put(f"{course}/files/uploads/{upload_id}", content=content,
+                   headers={**headers, "X-Filename": name, "Content-Type": "application/octet-stream"})
+
+
+def test_real_crud_persistence_and_tenant_isolation(live):
+    api, supa, [(owner_id, owner, email, password), (_, other, *_rest)], sign_in, admin = live.parts
+    assert api.get("/readyz").status_code == 200
+    assert api.get("/v1/me", headers={"Authorization": "Bearer invalid"}).status_code == 401
+    assert api.get("/v1/me", headers=owner).json()["id"] == owner_id
+    assert api.post("/v1/courses", headers=owner, json={"title": "A", "owner_id": owner_id}).status_code == 422
+    course = create(api, owner)
+    create(api, owner, "Algebra")
+    assert [c["title"] for c in api.get("/v1/courses?sort=title", headers=owner).json()] == ["Algebra", "Biology"]
+    assert [c["title"] for c in api.get("/v1/courses?q=bIOl", headers=owner).json()] == ["Biology"]
+    assert api.patch(course, headers=owner, json={"title": "Biology 101"}).json()["title"] == "Biology 101"
+    invalid = put(api, course, owner, uuid4(), content=b"Not a PDF", name="false.pdf")
+    assert invalid.status_code == 415
+    assert put(api, course, owner, uuid4(), content=b"a" * 1025).status_code == 413
+    assert put(api, course, owner, uuid4(), name="..%2Flecture.txt").status_code == 422
+    assert api.get(f"{course}/files", headers=owner).json() == []
+    upload_id = uuid4()
+    response = put(api, course, owner, upload_id)
+    assert response.status_code == 200, response.text
+    material = response.json()
+    assert material["status"] == "uploaded" and material["size_bytes"] == 16
+    file = f"{course}/files/{material['id']}"
+    assert put(api, course, owner, upload_id).json()["id"] == material["id"]
+    assert put(api, course, owner, upload_id, content=b"Different body").status_code == 409
+    assert api.patch(file, headers=owner, json={"display_name": "Lecture.png"}).status_code == 422
+    assert api.patch(file, headers=owner, json={"display_name": "Week%20one.txt"}).json()["display_name"] == "Week%20one.txt"
+    fresh_session = {**owner, "Authorization": f"Bearer {sign_in(email, password)}"}
+    assert api.get(course, headers=fresh_session).json()["title"] == "Biology 101"
+    assert api.get(f"{course}/files", headers=fresh_session).json()[0]["display_name"] == "Week%20one.txt"
+    signed = api.post(f"{file}/download", headers=fresh_session)
+    assert signed.status_code == 200, signed.text
+    assert signed.json()["expires_in"] == 60
+    download = supa.get(signed.json()["url"])
+    assert download.content == b"Week one notes.\n"
+    assert download.headers["Content-Disposition"].startswith("attachment")
+
+    assert api.get("/v1/courses", headers=other).json() == []
+    for method, path, body in [("GET", course, None), ("PATCH", course, {"title": "Changed"}), ("DELETE", course, None),
+                               ("GET", f"{course}/files", None), ("GET", file, None),
+                               ("PATCH", file, {"display_name": "Changed.txt"}), ("DELETE", file, None),
+                               ("POST", f"{file}/download", None)]:
+        assert api.request(method, path, headers=other, json=body).status_code == 404
+    assert put(api, course, other, uuid4()).status_code == 404
+
+    course_id = course.rsplit("/", 1)[1]
+    params = {"id": f"eq.{course_id}"}
+    assert supa.get("/rest/v1/courses", headers=owner, params=params).json()[0]["id"] == course_id
+    assert supa.get("/rest/v1/courses", headers=other, params=params).json() == []
+    updated = supa.patch("/rest/v1/courses", headers={**other, "Prefer": "return=representation"}, params=params,
+                         json={"title": "Changed"})
+    assert updated.status_code == 200 and updated.json() == []
+    assert supa.delete("/rest/v1/courses", headers=owner, params=params).status_code in {401, 403}
+
+    material_params = {"id": f"eq.{material['id']}", "select": "id,object_key"}
+    row = supa.get("/rest/v1/materials", headers=owner, params=material_params).json()[0]
+    key = row["object_key"]
+    assert supa.get("/rest/v1/materials", headers=other, params=material_params).json() == []
+    assert supa.patch("/rest/v1/materials", headers=other, params=material_params,
+                      json={"display_name": "Changed.txt"}).status_code in {401, 403}
+    assert supa.delete("/rest/v1/materials", headers=other, params=material_params).status_code in {401, 403}
+    prefix = key.rsplit("/", 1)[0]
+    assert len(supa.post(f"/storage/v1/object/list/{BUCKET}", headers=owner, json={"prefix": prefix}).json()) == 1
+    assert supa.post(f"/storage/v1/object/list/{BUCKET}", headers=other, json={"prefix": prefix}).json() == []
+    for path in (f"/storage/v1/object/authenticated/{BUCKET}/{key}", f"/storage/v1/object/public/{BUCKET}/{key}"):
+        assert not supa.get(path, headers=other).is_success
+    assert not supa.post(f"/storage/v1/object/sign/{BUCKET}/{key}", headers=other, json={"expiresIn": 60}).is_success
+    assert not supa.post(f"/storage/v1/object/{BUCKET}/{key}", headers={**owner, "content-type": "text/plain"}, content=b"override").is_success
+    assert not supa.put(f"/storage/v1/object/{BUCKET}/{key}", headers={**other, "content-type": "text/plain"}, content=b"replace").is_success
+    supa.request("DELETE", f"/storage/v1/object/{BUCKET}", headers=other, json={"prefixes": [key]})
+    assert supa.get(f"/storage/v1/object/info/{BUCKET}/{key}", headers=admin).is_success
+    assert api.delete(file, headers=owner).status_code == 204
+    assert not supa.get(f"/storage/v1/object/info/{BUCKET}/{key}", headers=admin).is_success
+    assert api.delete(course, headers=owner).status_code == 204
+    assert api.get(course, headers=fresh_session).status_code == 404
+
+
+def test_upload_retries_after_object_was_written(live, monkeypatch):
+    api, supa, [(_, headers, *_), _other], _, admin = live.parts
+    course = create(api, headers)
+    check = Supabase.exists_verified
+    calls = 0
+
+    async def fail_once(self, key, upload):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise StorageError
+        return await check(self, key, upload)
+
+    monkeypatch.setattr(Supabase, "exists_verified", fail_once)
+    upload_id = uuid4()
+    response = put(api, course, headers, upload_id)
+    assert response.status_code == 503, response.text
+    assert response.json()["error"]["code"] == "upload_pending"
+    [row] = api.get(f"{course}/files", headers=headers).json()
+    assert row["status"] == "failed"
+    key = supa.get("/rest/v1/materials", headers=headers, params={"id": f"eq.{row['id']}", "select": "object_key"}).json()[0]["object_key"]
+    assert supa.get(f"/storage/v1/object/info/{BUCKET}/{key}", headers=admin).is_success
+    assert not supa.post(f"/storage/v1/object/sign/{BUCKET}/{key}", headers=headers, json={"expiresIn": 60}).is_success
+    recovered = put(api, course, headers, upload_id)
+    assert recovered.status_code == 200, recovered.text
+    assert recovered.json()["id"] == row["id"] and recovered.json()["status"] == "uploaded"
+    assert len(api.get(f"{course}/files", headers=headers).json()) == 1
+
+
+def test_course_cleanup_failure_preserves_retry_state(live, monkeypatch):
+    api, supa, [(_, owner, *_), _other], _, admin = live.parts
+    course = create(api, owner)
+    keys = []
+    for name in ("one.txt", "two.txt"):
+        row = put(api, course, owner, uuid4(), name=name).json()
+        response = supa.get("/rest/v1/materials", headers=owner, params={"id": f"eq.{row['id']}", "select": "object_key"})
+        keys.append(response.json()[0]["object_key"])
+    remove = Supabase.remove
+    calls = 0
+
+    async def fail_second(self, key):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise StorageError
+        await remove(self, key)
+
+    monkeypatch.setattr(Supabase, "remove", fail_second)
+    response = api.delete(course, headers=owner)
+    assert response.status_code == 503 and response.json()["error"]["code"] == "cleanup_pending"
+    assert api.get(course, headers=owner).json()["status"] == "deleting"
+    [remaining] = api.get(f"{course}/files", headers=owner).json()
+    assert remaining["status"] == "deleting"
+    assert put(api, course, owner, uuid4()).status_code == 409
+    assert api.delete(course, headers=owner).status_code == 204
+    assert all(not supa.get(f"/storage/v1/object/info/{BUCKET}/{key}", headers=admin).is_success for key in keys)
+
+
+def test_concurrent_retries_share_one_material(live):
+    api, _, [(_, owner, *_), _other], _, _ = live.parts
+    course = create(api, owner)
+    upload_id = uuid4()
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        attempts = [executor.submit(put, api, course, owner, upload_id) for _ in range(2)]
+        responses = [attempt.result() for attempt in attempts]
+    assert all(response.status_code == 200 for response in responses)
+    assert responses[0].json()["id"] == responses[1].json()["id"]
+    assert len(api.get(f"{course}/files", headers=owner).json()) == 1
+
+
+def test_due_recheck_removes_late_object(live):
+    api, supa, [(owner_id, owner, *_), _other], _, admin = live.parts
+    course = create(api, owner)
+    course_id = course.rsplit('/', 1)[1]
+    key = f"{owner_id}/{course_id}/{uuid4()}"
+    settings = Settings()
+    with psycopg.connect(settings.database_url.get_secret_value()) as connection:
+        connection.execute("insert into ai_buddy_private.storage_cleanup (object_key, recheck_after) values (%s, now())", (key,))
+    upload = supa.post(f"/storage/v1/object/{BUCKET}/{key}", headers={**admin, "content-type": "text/plain"}, content=b"Delayed write")
+    assert upload.is_success
+    asyncio.run(reconcile())
+    assert not supa.get(f"/storage/v1/object/info/{BUCKET}/{key}", headers=admin).is_success
+    with psycopg.connect(settings.database_url.get_secret_value()) as connection:
+        assert not connection.execute("select 1 from ai_buddy_private.storage_cleanup where object_key = %s", (key,)).fetchone()

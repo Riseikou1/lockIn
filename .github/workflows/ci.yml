@@ -1,0 +1,54 @@
+name: Foundation checks
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22.23.3
+          cache: npm
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: 3.13.15
+      - run: |
+          python -m pip install uv==0.12.20
+          npm ci
+          uv sync --directory apps/api --locked
+      - run: |
+          npm audit --audit-level=low
+          uv run --directory apps/api --locked pip-audit --local --strict
+          npm run lint
+          npm run typecheck
+          uv run --directory apps/api --locked pytest -q -m 'not integration'
+      - name: Start disposable Supabase
+        run: |
+          npx --yes supabase@3.8.0 start --output-format json >/dev/null
+          python3 scripts/local-setup.py
+      - name: Test real Supabase integration
+        run: RUN_SUPABASE_INTEGRATION=1 uv run --directory apps/api --locked pytest -q -m integration
+      - name: Build and install Chromium
+        run: |
+          npm run build
+          npx playwright install --with-deps chromium
+      - name: Run desktop and mobile browser smoke tests
+        run: |
+          uv run --directory apps/api --locked uvicorn ai_buddy.main:create_app --factory --host 127.0.0.1 --port 8000 --no-access-log &
+          api_pid=$!
+          trap 'kill "$api_pid" 2>/dev/null || true' EXIT
+          for attempt in {1..40}; do
+            if curl --fail --silent http://127.0.0.1:8000/readyz >/dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent http://127.0.0.1:8000/readyz >/dev/null
+          npm run test:browser
+      - name: Stop local Supabase
+        if: always()
+        run: npx --yes supabase@3.8.0 stop

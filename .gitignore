@@ -1,0 +1,14 @@
+node_modules/
+.next/
+*.tsbuildinfo
+.venv/
+__pycache__/
+.pytest_cache/
+.env
+.env.*
+!.env.example
+playwright-report/
+test-results/
+supabase/.temp/
+supabase/.branches/
+.vercel/
