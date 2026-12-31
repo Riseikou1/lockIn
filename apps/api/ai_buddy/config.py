@@ -1,9 +1,12 @@
+from pathlib import Path
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BUCKET = "course-materials"
+API_DIR = Path(__file__).resolve().parent.parent
+ROOT_ENV = API_DIR.parent.parent / ".env" if API_DIR.parent.name == "apps" else None
 
 
 def origin(value: str) -> str:
@@ -18,10 +21,15 @@ def origin(value: str) -> str:
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
+    model_config = SettingsConfigDict(
+        env_file=ROOT_ENV, env_file_encoding="utf-8", extra="ignore",
+        hide_input_in_errors=True, populate_by_name=True,
+    )
 
-    supabase_url: str
-    supabase_public_key: SecretStr = Field(min_length=1)
+    supabase_url: str = Field(validation_alias=AliasChoices("SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_URL"))
+    supabase_public_key: SecretStr = Field(
+        min_length=1, validation_alias=AliasChoices("SUPABASE_PUBLIC_KEY", "NEXT_PUBLIC_SUPABASE_KEY"),
+    )
     supabase_storage_key: SecretStr = Field(min_length=1)
     database_url: SecretStr = Field(min_length=1)
     allowed_origins: list[str] = Field(min_length=1)

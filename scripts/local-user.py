@@ -14,12 +14,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("email", help="email for the new local test account")
     args = parser.parse_args()
-    api_env = ROOT / "apps/api/.env"
-    if not api_env.is_file():
-        parser.error("create apps/api/.env using scripts/local-setup.py first")
-    values = dict(line.strip().split("=", 1) for line in api_env.read_text().splitlines()
+    env_path = ROOT / ".env"
+    if not env_path.is_file():
+        parser.error("create the root .env using scripts/local-setup.py first")
+    values = dict(line.strip().split("=", 1) for line in env_path.read_text().splitlines()
                   if "=" in line and not line.lstrip().startswith("#"))
-    url = values.get("SUPABASE_URL", "")
+    url = values.get("SUPABASE_URL") or values.get("NEXT_PUBLIC_SUPABASE_URL", "")
     key = values.get("SUPABASE_STORAGE_KEY", "")
     if urlsplit(url).hostname not in {"localhost", "127.0.0.1", "::1"} or not key:
         parser.error("a local Supabase URL and a local server key are required")

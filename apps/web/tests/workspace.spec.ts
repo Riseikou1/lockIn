@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { parseEnv } from 'node:util';
 import { expect, test, type Page } from '@playwright/test';
+import { publicEnv, readRootEnv } from '../root-env';
 
 async function login(page: Page, email: string, password: string) {
   await page.getByLabel('Email', { exact: true }).fill(email);
@@ -11,13 +11,14 @@ async function login(page: Page, email: string, password: string) {
 }
 
 test('student persists, downloads and manages private course materials', async ({ page, request }) => {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const apiEnv = await readFile('../api/.env', 'utf8').catch(() => '');
-  const adminKey = process.env.SUPABASE_STORAGE_KEY ?? parseEnv(apiEnv).SUPABASE_STORAGE_KEY;
-  const publicKey = process.env.NEXT_PUBLIC_SUPABASE_KEY;
-  const api = process.env.NEXT_PUBLIC_API_URL;
+  const rootEnv = readRootEnv();
+  const webEnv = publicEnv(rootEnv);
+  const url = webEnv.NEXT_PUBLIC_SUPABASE_URL;
+  const adminKey = process.env.SUPABASE_STORAGE_KEY ?? rootEnv.SUPABASE_STORAGE_KEY;
+  const publicKey = webEnv.NEXT_PUBLIC_SUPABASE_KEY;
+  const api = webEnv.NEXT_PUBLIC_API_URL;
   if (!url || !adminKey || !publicKey || !api || !/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(url)) {
-    throw new Error('Browser tests require the local web/API environment files and a disposable Supabase stack.');
+    throw new Error('Browser tests require a root .env and a disposable Supabase stack.');
   }
   const email = `browser-${randomUUID()}@example.com`;
   const password = `Local-${randomUUID()}`;

@@ -18,7 +18,9 @@ python3 scripts/local-setup.py
 python3 scripts/local-user.py student@example.com
 ```
 
-The Supabase CLI applies the versioned migration when it starts a new local database. For a previously started stack, apply pending migrations with `npx --yes supabase@3.8.0 migration up`. The setup script gives the local `ai_buddy_api` role a random password and writes `apps/api/.env` and `apps/web/.env.local` with restricted permissions. The user script prompts for a local password. The app supports manual setup through the two `.env.example` files as well.
+The Supabase CLI applies the versioned migration when it starts a new local database. For a previously started stack, apply pending migrations with `npx --yes supabase@3.8.0 migration up`. The setup script gives the local `ai_buddy_api` role a random password and writes one root `.env` with restricted permissions. Both apps and the local user script read it. For manual setup, copy the root [`.env.example`](.env.example) to `.env` and fill in your values.
+
+If you previously set up separate app env files, run `python3 scripts/local-setup.py` to generate the root file, carry over any custom values, and remove the old app files after checking the new configuration.
 
 Run the API and web app in separate terminals.
 
@@ -30,7 +32,7 @@ uv run --directory apps/api --locked uvicorn ai_buddy.main:create_app --factory 
 npm run dev
 ```
 
-Open [http://127.0.0.1:3000](http://127.0.0.1:3000), select **Sign in**, and use the local email account. Use the same loopback hostname throughout so cookies and redirect URLs match. If API port 8000 is taken, run `python3 scripts/local-setup.py --refresh --api-port 8100` and start Uvicorn on port 8100. `--refresh` replaces the two local environment files and rotates the local DB role password.
+Open [http://127.0.0.1:3000](http://127.0.0.1:3000), select **Sign in**, and use the local email account. Use the same loopback hostname throughout so cookies and redirect URLs match. If API port 8000 is taken, set `NEXT_PUBLIC_API_URL=http://127.0.0.1:8100` in the root `.env` and start Uvicorn on port 8100. Use `python3 scripts/local-setup.py --refresh` if you need to regenerate the root file and rotate the local DB role password.
 
 Local Google and Kakao providers are disabled by default. The [deployment checklist](docs/deployment.md) lists exact provider and app callbacks for local and hosted configurations.
 
@@ -45,7 +47,7 @@ uv run --directory apps/api --locked pytest -q -m 'not integration'
 uv run --directory apps/api --locked pip-audit --local --strict
 ```
 
-With the disposable local Supabase stack and app environment files in place, run the real integration tests.
+With the disposable local Supabase stack and root `.env` in place, run the real integration tests.
 
 ```bash
 RUN_SUPABASE_INTEGRATION=1 uv run --directory apps/api --locked pytest -q -m integration

@@ -1,6 +1,8 @@
 import type { NextConfig } from 'next';
+import { publicEnv } from './root-env';
 
 const config: NextConfig = {
+  env: publicEnv(),
   poweredByHeader: false,
   async headers() {
     return [{ source: '/:path*', headers: [

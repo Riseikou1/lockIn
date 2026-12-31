@@ -1,11 +1,8 @@
-import { existsSync } from 'node:fs';
-import { loadEnvFile } from 'node:process';
 import { defineConfig, devices } from '@playwright/test';
+import { publicEnv } from './root-env';
 
-for (const file of ['.env.local']) {
-  if (existsSync(file)) loadEnvFile(file);
-}
-const baseURL = process.env.NEXT_PUBLIC_SITE_URL ?? 'http://127.0.0.1:3000';
+const webEnv = publicEnv();
+const baseURL = webEnv.NEXT_PUBLIC_SITE_URL ?? 'http://127.0.0.1:3000';
 
 export default defineConfig({
   testDir: './tests',
@@ -19,6 +16,6 @@ export default defineConfig({
   ],
   webServer: {
     command: 'npm run start', url: baseURL, reuseExistingServer: !process.env.CI, timeout: 60_000,
-    env: Object.fromEntries(Object.entries(process.env).filter(([name, value]) => Boolean(value) && name.startsWith('NEXT_PUBLIC_'))) as Record<string, string>,
+    env: webEnv,
   },
 });
