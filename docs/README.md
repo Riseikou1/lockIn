@@ -1,6 +1,6 @@
-# AI Buddy product roadmap
+# LockIn product roadmap
 
-[Run the Milestone 1 application](../README.md) and see the [architecture](architecture.md).
+[Run the LockIn workspace](../README.md) and see the [architecture](architecture.md).
 
 An agentic learning workspace that helps students organize course materials, take notes, understand concepts, practice, and adapt their study plans based on progress.
 
@@ -50,7 +50,7 @@ Real-time collaboration, Apple and additional social sign-in, voice tutoring, le
 - Ground AI-generated content in accessible source references.
 - Keep user data private and isolate course workspaces.
 - Use a distinct interface and original implementation; respect third-party licenses.
-- Keep AI Buddy separate from tmkAI and clarify competition IP terms before submission.
+- Keep LockIn separate from tmkAI and clarify competition IP terms before submission.
 
 ## Competition
 

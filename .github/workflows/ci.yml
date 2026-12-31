@@ -1,4 +1,4 @@
-name: Foundation checks
+name: LockIn checks
 on: [push, pull_request]
 permissions:
   contents: read
@@ -6,7 +6,7 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     env:
       NEXT_TELEMETRY_DISABLED: '1'
     steps:
@@ -32,17 +32,32 @@ jobs:
         run: |
           npx --yes supabase@3.8.0 start --output-format json >/dev/null
           python3 scripts/local-setup.py
-      - name: Test real Supabase integration
-        run: RUN_SUPABASE_INTEGRATION=1 uv run --directory apps/api --locked pytest -q -m integration
+      - name: Install CPU parser and local model files
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y tesseract-ocr tesseract-ocr-eng tesseract-ocr-kor fonts-noto-cjk
+          uv sync --directory apps/parser --python 3.12 --locked
+          echo "KNOWLEDGE_MODEL_CACHE=$RUNNER_TEMP/docling" >> "$GITHUB_ENV"
+          uv run --directory apps/parser --locked docling-tools models download layout tableformer -o "$RUNNER_TEMP/docling"
+      - name: Test real Supabase integration and CPU parser fixtures
+        env:
+          RUN_SUPABASE_INTEGRATION: '1'
+          RUN_DOCLING_FIXTURES: '1'
+        run: uv run --directory apps/api --locked pytest -qs
       - name: Build and install Chromium
         run: |
           npm run build
           npx playwright install --with-deps chromium
       - name: Run desktop and mobile browser smoke tests
+        env:
+          KNOWLEDGE_PROVIDER: offline
+          RUN_KNOWLEDGE_BROWSER: '1'
         run: |
           uv run --directory apps/api --locked uvicorn ai_buddy.main:create_app --factory --host 127.0.0.1 --port 8000 --no-access-log &
           api_pid=$!
-          trap 'kill "$api_pid" 2>/dev/null || true' EXIT
+          uv run --directory apps/api --locked python -m ai_buddy.knowledge.worker &
+          worker_pid=$!
+          trap 'kill "$api_pid" "$worker_pid" 2>/dev/null || true' EXIT
           for attempt in {1..40}; do
             if curl --fail --silent http://127.0.0.1:8000/readyz >/dev/null; then break; fi
             sleep 1

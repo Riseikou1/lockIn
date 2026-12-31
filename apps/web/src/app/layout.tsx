@@ -4,7 +4,7 @@ import '@fontsource/instrument-serif/400.css';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: { default: 'AI Buddy — Your study workspace', template: '%s · AI Buddy' },
+  title: { default: 'LockIn — Your study workspace', template: '%s · LockIn' },
   description: 'A private academic workspace for your university courses and study materials.',
 };
 

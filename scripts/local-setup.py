@@ -42,11 +42,15 @@ def main() -> None:
         parser.error("the CLI did not report local API, database, and Auth keys")
 
     password = secrets.token_urlsafe(32)
+    worker_password = secrets.token_urlsafe(32)
     applied = subprocess.run(["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", db_url], cwd=ROOT, text=True,
-                             input=f"alter role ai_buddy_api with login password '{password}';\n", capture_output=True)
+                             input=(f"alter role ai_buddy_api with login password '{password}';\n"
+                                    f"alter role ai_buddy_worker with login password '{worker_password}';\n"),
+                             capture_output=True)
     if applied.returncode:
-        parser.error("could not configure ai_buddy_api; check psql and confirm the foundation migration was applied")
+        parser.error("could not configure API and worker roles; check psql and apply both migrations")
     database = urlunsplit((db.scheme, f"ai_buddy_api:{password}@{db.hostname}:{db.port}", db.path, db.query, ""))
+    worker_db = urlunsplit((db.scheme, f"ai_buddy_worker:{worker_password}@{db.hostname}:{db.port}", db.path, db.query, ""))
     origin = "http://127.0.0.1:3000"
     environment = {
         "NEXT_PUBLIC_SUPABASE_URL": supabase,
@@ -56,6 +60,8 @@ def main() -> None:
         "NEXT_PUBLIC_LOCAL_EMAIL_AUTH": "true",
         "SUPABASE_STORAGE_KEY": storage_key,
         "DATABASE_URL": database,
+        "WORKER_DATABASE_URL": worker_db,
+        "KNOWLEDGE_PROVIDER": "disabled",
         "ALLOWED_ORIGINS": json.dumps([origin]),
         "MAX_UPLOAD_BYTES": "26214400",
     }

@@ -10,8 +10,12 @@ from .config import Settings
 
 
 def pool_for(settings: Settings) -> AsyncConnectionPool:
+    return connection_pool(settings.database_url.get_secret_value(), 8)
+
+
+def connection_pool(url: str, maximum: int) -> AsyncConnectionPool:
     return AsyncConnectionPool(
-        settings.database_url.get_secret_value(), min_size=0, max_size=8, timeout=5, open=False,
+        url, min_size=0, max_size=maximum, timeout=5, open=False,
         kwargs={"row_factory": dict_row, "prepare_threshold": None, "connect_timeout": 5},
     )
 

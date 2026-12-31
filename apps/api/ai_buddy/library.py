@@ -6,6 +6,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from .database import many, one, scoped
 from .errors import AppError, StorageError
+from .knowledge.status import PROCESSING_FIELDS, PROCESSING_JOIN
 from .models import CourseFields
 from .supabase import Supabase
 from .validation import ValidatedFile, filename
@@ -54,21 +55,25 @@ class Library:
             return await one(conn, f"""update public.courses set title = %s, description = %s
                 where id = %s returning {COURSE_FIELDS}""", (payload.title, payload.description, course))
 
+    async def material_processing(self, conn, course: UUID, material: UUID | None = None) -> list[dict]:
+        return await many(conn, f"""select m.*, {PROCESSING_FIELDS} from public.materials m {PROCESSING_JOIN}
+            where m.course_id = %s and (%s::uuid is null or m.id = %s)
+            order by m.created_at desc, m.id""", (course, material, material))
+
     async def materials(self, owner: UUID, course: UUID) -> list[dict]:
         async with scoped(self.pool, owner) as conn:
             await self.course(conn, course)
-            return await many(conn, """select * from public.materials where course_id = %s
-                order by created_at desc, id""", (course,))
+            return await self.material_processing(conn, course)
 
     async def material(self, conn: AsyncConnection, course: UUID, material: UUID) -> dict | None:
         return await one(conn, "select * from public.materials where course_id = %s and id = %s", (course, material))
 
     async def get_material(self, owner: UUID, course: UUID, material: UUID) -> dict:
         async with scoped(self.pool, owner) as conn:
-            row = await self.material(conn, course, material)
-            if row is None:
+            rows = await self.material_processing(conn, course, material)
+            if not rows:
                 raise missing_file()
-            return row
+            return rows[0]
 
     async def rename(self, owner: UUID, course: UUID, material: UUID, name: str) -> dict:
         async with scoped(self.pool, owner) as conn:
@@ -80,7 +85,8 @@ class Library:
                 raise AppError(409, "file_busy", "Only available files can be renamed.")
             name, _ = filename(name, row["extension"])
             await self.touch_course(conn, course)
-            return await one(conn, "update public.materials set display_name = %s where id = %s returning *", (name, material))
+            await conn.execute("update public.materials set display_name = %s where id = %s", (name, material))
+            return (await self.material_processing(conn, course, material))[0]
 
     async def reserve(self, owner: UUID, course: UUID, request_id: UUID, upload: ValidatedFile) -> dict:
         async with scoped(self.pool, owner) as conn:
@@ -106,7 +112,7 @@ class Library:
             if row is None or row["status"] == "deleting":
                 raise AppError(409, "file_removed", "This upload was removed. Select the file to start a new upload.")
             if row["status"] == "uploaded":
-                return row
+                return (await self.material_processing(conn, course, row["id"]))[0]
             try:
                 await self.storage.write(row["object_key"], source, upload)
                 progress = "uploaded"
@@ -116,6 +122,7 @@ class Library:
                             (progress, row["id"]))
             if progress == "uploaded":
                 await self.touch_course(conn, course)
+                row = (await self.material_processing(conn, course, row["id"]))[0]
         if progress == "failed":
             raise AppError(503, "upload_pending", "Storage could not confirm the upload. Retry with the same file or remove the pending entry.")
         return row

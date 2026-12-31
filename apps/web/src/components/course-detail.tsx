@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowLeft, BookOpen, CloudUpload, Download, FileText, FolderOpen, Pencil, RotateCcw, Trash2, X } from 'lucide-react';
 import { api, downloadFile, errorText, formatDate, formatSize, uploadFile, type Course, type Limits, type Material } from '@/lib/api';
 import { useResource } from '@/lib/use-resource';
@@ -11,6 +11,8 @@ import { Dialog } from './dialog';
 import { EmptyState, ErrorState, Skeleton } from './states';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
+import { KnowledgeWorkspace, type OpenSource } from './knowledge-workspace';
+import { isProcessing, issueText, phaseLabel } from '@/lib/knowledge';
 
 type Transfer = { id: string; file: File; progress: number; status: 'queued' | 'sending' | 'failed'; error?: string };
 type Modal = 'course-edit' | 'course-delete' | { kind: 'file-edit' | 'file-delete'; file: Material };
@@ -23,6 +25,8 @@ export function CourseDetail({ courseId }: { courseId: string }) {
   const course = useResource<Course>(path);
   const files = useResource<Material[]>(`${path}/files`);
   const limits = useResource<Limits>('/limits');
+  const [source, setSource] = useState<OpenSource>();
+  const [processing, setProcessing] = useState<string>();
   const [modal, setModal] = useState<Modal>();
   const [transfer, setTransfer] = useState<Transfer[]>([]);
   const [uploading, setUploading] = useState(false);
@@ -35,6 +39,29 @@ export function CourseDetail({ courseId }: { courseId: string }) {
   const active = course.data?.status === 'active';
   const close = () => setModal(undefined);
   const refresh = () => { course.refresh(); files.refresh(); };
+
+  const processingFiles = files.data?.some((file) => isProcessing(file.processing?.phase));
+  const refreshFiles = files.refresh;
+  useEffect(() => {
+    if (!processingFiles) return;
+    const timer = window.setInterval(refreshFiles, 2000);
+    return () => window.clearInterval(timer);
+  }, [processingFiles, refreshFiles]);
+
+  async function changeProcessing(id: string, cancel: boolean) {
+    setProcessing(id);
+    setActionError('');
+    try {
+      await api(`${path}/files/${id}/processing`, { method: cancel ? 'DELETE' : 'POST' });
+      refreshFiles();
+    } catch (error) { setActionError(errorText(error)); }
+    finally { setProcessing(undefined); }
+  }
+
+  function showPreview(material: string) {
+    setSource({ material });
+    document.getElementById('knowledge-heading')?.scrollIntoView({ block: 'start' });
+  }
 
   function update(id: string, values: Partial<Transfer>) {
     setTransfer((items) => items.map((item) => item.id === id ? { ...item, ...values } : item));
@@ -145,6 +172,20 @@ export function CourseDetail({ courseId }: { courseId: string }) {
             <span className="file-icon"><FileText size={21} strokeWidth={1.6} aria-hidden /></span>
             <div className="file-info"><strong>{file.display_name}</strong><span>{file.extension.toUpperCase()} · {formatSize(file.size_bytes)} · {formatDate(file.created_at)}</span></div>
             {file.status !== 'uploaded' && <span className="status-pill">{labels[file.status]}</span>}
+            {active && file.status === 'uploaded' && file.processing && <div className="processing-status">
+              <span className="status-pill" aria-live="polite">{phaseLabel[file.processing.phase]}</span>
+              {file.processing.error_code && <small>{issueText(file.processing.error_code)}</small>}
+              <div className="processing-actions">
+                {file.processing.has_preview && <Button variant="secondary" size="small"
+                  aria-label={`Preview ${file.display_name}`} onClick={() => showPreview(file.id)}>Preview</Button>}
+                <Button variant="ghost" size="small" disabled={processing === file.id}
+                  onClick={() => void changeProcessing(file.id, isProcessing(file.processing?.phase))}>
+                  {isProcessing(file.processing.phase) ? 'Cancel processing'
+                    : file.processing.phase === 'unprocessed' ? 'Process file'
+                    : file.processing.phase === 'failed' || file.processing.phase === 'canceled' ? 'Retry processing' : 'Reprocess'}
+                </Button>
+              </div>
+            </div>}
             <div className="file-actions">
               {active && file.status === 'uploaded' && <>
                 <Button variant="ghost" size="icon" disabled={Boolean(downloading)} aria-label={`Download ${file.display_name}`} title="Download" onClick={() => void download(file.id)}><Download size={18} aria-hidden /></Button>
@@ -160,6 +201,7 @@ export function CourseDetail({ courseId }: { courseId: string }) {
           </li>)}
         </ul>}
       </section>
+      {active && <KnowledgeWorkspace courseId={courseId} files={files.data} source={source} onSource={setSource} />}
       {modal === 'course-edit' && <CourseModal course={course.data} onClose={close} onSaved={() => { close(); course.refresh(); }} />}
       {modal === 'course-delete' && <DeleteModal title="Delete course?" description={`This permanently removes ${course.data.title} and all its materials.`} onClose={close} onSettled={refresh}
         action={async () => { await api(path, { method: 'DELETE' }); router.push('/workspace/courses'); }} />}

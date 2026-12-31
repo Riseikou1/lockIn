@@ -17,7 +17,7 @@ export default async function SignInPage({ searchParams }: { searchParams: Promi
         <p>A calm place to return to your courses and the materials you’re working with.</p>
       </div>
       <section className="sign-in-card" aria-labelledby="sign-in-heading">
-        <h2 id="sign-in-heading">Sign in to AI Buddy</h2>
+        <h2 id="sign-in-heading">Sign in to LockIn</h2>
         <p>Open your private study workspace.</p>
         {error === 'callback' && <p role="alert" className="error-box">Sign-in could not be completed. Try the provider again.</p>}
         {error === 'unavailable' && <p role="alert" className="error-box">Sign-in is temporarily unavailable. Try again shortly.</p>}

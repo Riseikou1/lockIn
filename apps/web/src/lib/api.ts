@@ -3,6 +3,8 @@
 import { browserAuth } from './auth-browser';
 import { apiOrigin, authUrl } from './env';
 
+import type { Processing } from "./knowledge";
+
 export interface Course {
   id: string;
   title: string;
@@ -21,6 +23,7 @@ export interface Material {
   media_type: string;
   size_bytes: number;
   status: 'uploading' | 'uploaded' | 'failed' | 'deleting';
+  processing: Processing | null;
   created_at: string;
   updated_at: string;
 }

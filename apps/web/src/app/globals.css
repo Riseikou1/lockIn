@@ -290,3 +290,51 @@ button:disabled { cursor: wait; opacity: .6; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+/* Course knowledge and tutor */
+.knowledge-workspace { margin-block: 2rem 3rem; }
+.knowledge-columns { display: grid; grid-template-columns: minmax(0, var(--source-width)) minmax(0, var(--tutor-width)); gap: 1rem; align-items: start; }
+.knowledge-panel { min-width: 0; display: grid; gap: .9rem; padding: 1rem; border: 1px solid var(--border); border-radius: 16px; background: var(--surface); }
+.knowledge-panel h3 { display: flex; align-items: center; gap: .55rem; font-size: 1rem; font-weight: 650; }
+.knowledge-panel h3:focus { outline-offset: 5px; }
+.knowledge-notice { padding: .7rem .9rem; margin-bottom: .75rem; border: 1px solid var(--border); border-radius: 12px; font-size: .875rem; }
+.knowledge-notice p { margin-top: .35rem; }
+.knowledge-notice label { font-weight: 650; }
+.knowledge-muted, .knowledge-resize { color: var(--muted-foreground); font-size: .84rem; }
+.knowledge-resize { display: flex; gap: .75rem; align-items: center; justify-content: flex-end; margin-bottom: .6rem; }
+.knowledge-resize input { width: 8rem; }
+.knowledge-search { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; }
+.knowledge-controls, .processing-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
+.source-results { display: grid; gap: .45rem; min-width: 0; }
+.evidence-card { display: grid; gap: .17rem; width: 100%; text-align: left; border: 1px solid var(--border); border-radius: 10px; padding: .65rem; overflow-wrap: anywhere; }
+.evidence-card:hover, .evidence-card:focus-visible { background: var(--subtle); }
+.evidence-card span, .document-block small { color: var(--muted-foreground); font-size: .77rem; }
+.evidence-card .evidence-excerpt { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; color: inherit; }
+.source-view { display: grid; justify-items: start; gap: .75rem; min-width: 0; }
+.source-filename { overflow-wrap: anywhere; max-width: 100%; }
+.document-preview { display: grid; gap: .8rem; max-height: 32rem; overflow: auto; width: 100%; }
+.document-block { padding-block: .55rem; min-width: 0; max-width: 100%; }
+.document-block + .document-block { border-top: 1px solid var(--border); }
+.document-block p, .document-block blockquote, .tutor-answer, .student-question { margin-top: .25rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.document-block h4 { font-weight: 650; overflow-wrap: anywhere; }
+.document-table p, .document-code p, .document-formula p { font-family: ui-monospace, monospace; font-size: .85rem; }
+.knowledge-warnings { list-style: disc inside; font-size: .8rem; color: var(--muted-foreground); }
+.tutor-history { display: grid; gap: .85rem; max-height: 30rem; overflow: auto; padding-right: .15rem; }
+.tutor-history:empty { display: none; }
+.tutor-turn { display: grid; gap: .5rem; }
+.tutor-turn + .tutor-turn { border-top: 1px solid var(--border); padding-top: .85rem; }
+.student-question { padding: .55rem .7rem; background: var(--subtle); border-radius: 10px; width: fit-content; max-width: 100%; justify-self: end; }
+.tutor-form { display: grid; gap: .55rem; }
+.tutor-form textarea, .knowledge-select { width: 100%; min-width: 0; border: 1px solid var(--border); border-radius: 8px; padding: .55rem; background: var(--background); color: var(--foreground); }
+.knowledge-controls .knowledge-select { flex: 1 1 9rem; max-width: 100%; }
+.tutor-form textarea { min-height: 5rem; resize: vertical; }
+.tutor-sources { padding: .45rem .6rem; border: 1px solid var(--border); border-radius: 8px; min-width: 0; }
+.tutor-sources legend, .tutor-sources label { font-size: .83rem; }
+.source-options { display: grid; gap: .3rem; margin-top: .4rem; max-height: 8rem; overflow: auto; overflow-wrap: anywhere; }
+.processing-status { display: grid; gap: .3rem; min-width: 0; max-width: 17rem; justify-items: start; }
+.processing-status small { color: var(--muted-foreground); font-size: .75rem; }
+@media (max-width: 860px) {
+  .knowledge-columns { grid-template-columns: minmax(0, 1fr); }
+  .knowledge-resize { display: none; }
+  .processing-status { max-width: 100%; }
+}

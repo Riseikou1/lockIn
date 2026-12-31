@@ -4,6 +4,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from .knowledge.status import Processing
+
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100, pattern=r"^[^\x00-\x1F\x7F]+$")]
 Description = Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000, pattern=r"^[^\x00-\x08\x0B\x0C\x0E-\x1F\x7F]*$")]
 Name = Annotated[str, StringConstraints(min_length=1, max_length=180)]
@@ -48,6 +50,7 @@ class Material(BaseModel):
     status: Literal["uploading", "uploaded", "failed", "deleting"]
     created_at: datetime
     updated_at: datetime
+    processing: Processing | None = None
 
 
 class Download(BaseModel):

@@ -42,10 +42,14 @@ test('student persists, downloads and manages private course materials', async (
     await expect(page.getByRole('list', { name: 'Upload progress' }).getByRole('alert')).toContainText('does not match its extension');
     await page.getByRole('button', { name: 'Dismiss upload message for fake.pdf' }).click();
     const content = '# Week 1\nRead Chapter Two.\n';
+    const knowledge = process.env.RUN_KNOWLEDGE_BROWSER === '1';
+    const queuedUpload = knowledge ? page.waitForResponse((response) => response.request().method() === 'PUT'
+      && response.url().includes('/files/uploads/') && response.ok()) : null;
     await picker.setInputFiles([
       { name: 'lecture.md', mimeType: 'text/markdown', buffer: Buffer.from(content) },
       { name: 'reading.txt', mimeType: 'text/plain', buffer: Buffer.from('Read pages 1 to 4.') },
     ]);
+    if (queuedUpload) expect((await (await queuedUpload).json()).processing.phase).toBe('queued');
     const materials = page.getByRole('list', { name: 'Course materials' });
     await expect(materials.getByRole('listitem')).toHaveCount(2);
     expect(await page.locator('body').evaluate((body) => body.scrollWidth <= window.innerWidth)).toBeTruthy();
@@ -60,9 +64,39 @@ test('student persists, downloads and manages private course materials', async (
     const download = await downloadReady;
     expect(download.suggestedFilename()).toBe('Week one.md');
     expect(await readFile((await download.path())!, 'utf8')).toBe(content);
+    if (knowledge) {
+      const row = materials.getByRole('listitem').filter({ hasText: 'reading.txt' });
+      await expect(row.getByText('Ready', { exact: true })).toBeVisible({ timeout: 20_000 });
+      await row.getByRole('button', { name: 'Preview reading.txt' }).click();
+      await expect(page.getByLabel('Extracted content')).toContainText('Read pages 1 to 4.');
+      await page.getByRole('button', { name: 'Back to search' }).click();
+      await page.getByLabel('Search course sources').fill('pages');
+      await page.getByRole('button', { name: 'Search sources' }).click();
+      await expect(page.getByLabel('Search results').getByRole('button', { name: /reading.txt/ })).toBeVisible();
+      await page.getByRole('button', { name: 'New conversation' }).click();
+      await page.getByLabel('All indexed materials').uncheck();
+      await page.getByLabel('reading.txt', { exact: true }).check();
+      await page.getByLabel('Ask a question').fill('What pages should I read?');
+      await page.getByRole('button', { name: 'Ask tutor' }).click();
+      const cited = page.getByLabel('Citations').getByRole('button', { name: /reading.txt/ });
+      await expect(cited).toBeVisible({ timeout: 12_000 });
+      await cited.click();
+      await expect(page.getByLabel('Supporting text')).toContainText('Read pages 1 to 4.');
+      const originalReady = page.waitForEvent('download');
+      await page.getByRole('button', { name: 'Download original' }).click();
+      expect((await originalReady).suggestedFilename()).toBe('reading.txt');
+      await page.reload();
+      await expect(cited).toBeVisible();
+    }
     await page.getByRole('button', { name: 'Delete reading.txt' }).click();
     await page.getByRole('button', { name: 'Confirm deletion' }).click();
     await expect(materials.getByRole('listitem')).toHaveCount(1);
+    if (knowledge) {
+      await expect(page.getByText('Answer removed with its source material.')).toBeVisible();
+      await page.getByLabel('Search course sources').fill('pages');
+      await page.getByRole('button', { name: 'Search sources' }).click();
+      await expect(page.getByText('No matching excerpts.')).toBeVisible();
+    }
     await page.getByRole('navigation', { name: 'Workspace' }).getByRole('link', { name: 'Settings' }).click();
     await page.getByRole('radio', { name: 'Dark' }).check();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');

@@ -26,8 +26,8 @@ class LiveStack:
 
 
 @pytest.fixture
-def live():
-    settings = Settings(max_upload_bytes=1024)
+def live(request):
+    settings = Settings(max_upload_bytes=getattr(request, 'param', 1024), knowledge_provider='offline')
     assert settings.supabase_url.startswith(("http://127.0.0.1:", "http://localhost:")), "Use a disposable local stack"
     public = settings.supabase_public_key.get_secret_value()
     admin = settings.supabase_storage_key.get_secret_value()

@@ -21,6 +21,10 @@ from starlette.exceptions import HTTPException
 from .config import BUCKET, Settings
 from .database import pool_for
 from .errors import AppError, StorageError
+from .knowledge.providers import provider_for
+from .knowledge.repository import Knowledge
+from .knowledge.routes import knowledge_routes
+from .knowledge.tutor import Tutor
 from .library import Library
 from .models import Course, CourseFields, Download, Limits, Material, MaterialName, Profile
 from .supabase import Supabase
@@ -50,11 +54,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 app.state.pool = pool
                 app.state.supabase = supabase
                 app.state.library = Library(pool, supabase)
-                yield
+                async with httpx.AsyncClient(timeout=httpx.Timeout(17, connect=4), trust_env=False,
+                                             limits=httpx.Limits(max_connections=12)) as model_client:
+                    knowledge = Knowledge(pool, app.state.library, settings, provider_for(settings, model_client))
+                    app.state.knowledge = knowledge
+                    app.state.tutor = Tutor(knowledge)
+                    yield
         finally:
             await pool.close()
 
-    app = FastAPI(title="AI Buddy API", version="1.0.0", lifespan=lifespan)
+    app = FastAPI(title="LockIn API", version="2.0.0", lifespan=lifespan)
 
     @app.middleware("http")
     async def request_metadata(request: Request, call_next):
@@ -104,6 +113,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return request.app.state.library
 
     Store = Annotated[Library, Depends(library)]
+    app.include_router(knowledge_routes(auth))
 
     @app.get("/healthz")
     async def health() -> dict[str, str]:
@@ -114,6 +124,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         async with request.app.state.pool.connection() as conn:
             await conn.execute("select id from public.courses limit 0")
             await conn.execute("select id from public.materials limit 0")
+            await conn.execute("select material_id from ai_buddy_private.knowledge_jobs limit 0")
         service = request.app.state.supabase
         response = await service.client.get("/auth/v1/health", headers={"apikey": service.public_key})
         response.raise_for_status()
