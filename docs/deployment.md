@@ -11,11 +11,11 @@ Use a dedicated LockIn Supabase project and deployment. The product code and CSS
 5. In Kakao Developers, register the web platform and activate Kakao Login. Add the Supabase callback as a **Redirect URI**. Enable the nickname scope and use the REST API Key as the Supabase client ID. Generate a Kakao client secret and set the matching secret in Supabase. For apps without access to Kakao email consent, enable **Allow users without an email** in Supabase; the app supports accounts without an email. [Kakao provider setup](https://supabase.com/docs/guides/auth/social-sign-in/auth-kakao)
 6. For local OAuth, enable the providers in `supabase/config.jsonc` and reference untracked variables with `env(AI_BUDDY_GOOGLE_ID)`, `env(AI_BUDDY_GOOGLE_SECRET)`, `env(AI_BUDDY_KAKAO_ID)`, and `env(AI_BUDDY_KAKAO_SECRET)`. Put those names in `client_id` and `secret` for their respective providers. Set Kakao `email_optional` when using nickname only. Restart the local stack after editing Auth provider settings. Use the local email path when working without provider credentials. [Supabase Auth configuration](https://supabase.com/docs/guides/local-development/cli/config)
 
-| Setting | Local | Hosted pattern |
-| --- | --- | --- |
+| Setting                                                 | Local                                       | Hosted pattern                                         |
+| ------------------------------------------------------- | ------------------------------------------- | ------------------------------------------------------ |
 | Google and Kakao registered **provider callback** | `http://127.0.0.1:54321/auth/v1/callback` | `https://<project-ref>.supabase.co/auth/v1/callback` |
-| Supabase **Site URL** | `http://127.0.0.1:3000` | `https://<web-host>` |
-| Supabase **Redirect URLs**, app PKCE callback | `http://127.0.0.1:3000/auth/callback` | `https://<web-host>/auth/callback` |
+| Supabase **Site URL**                             | `http://127.0.0.1:3000`                   | `https://<web-host>`                                 |
+| Supabase **Redirect URLs**, app PKCE callback     | `http://127.0.0.1:3000/auth/callback`     | `https://<web-host>/auth/callback`                   |
 
 ## Application deployment
 
@@ -64,10 +64,3 @@ docker run -d --name lockin-worker --restart unless-stopped --stop-timeout 30 \
 Keep this worker private without published ports. The worker health check runs `python -m ai_buddy.knowledge.worker --check` and verifies the database grants, primary server status, parser paths, and scratch configuration. The API readiness probe verifies the new migration before reporting ready. Monitor task phase, retry codes, and queue age with database access appropriate to operations. After SIGTERM, the worker cancels active work and cleans its scratch. An interrupted job can be reclaimed after its lease expires. A killed process can leave scratch for the bounded startup sweep. A published preview can be retried automatically after a transient provider failure and an in-flight response cannot publish vectors after its consent revision changes.
 
 Use the same `npm run build` command for Vercel and CI. It selects Next.js’s Webpack build since Turbopack’s compilation port was blocked on the verification host. Confirm hosted OAuth, TLS, secret injection, parser cache, container startup, and one end-to-end upload before releasing. [Next.js build options](https://nextjs.org/docs/app/api-reference/cli/next#next-build-options)
-
-## Learning workspace rollout
-
-1. Apply `20270101080000_learning_workspace.sql` and `20270101081000_learning_note_attachments.sql` before starting the new API. Verify `/readyz` and keep the learning schema outside Data API exposure. The learning API uses the existing database role, Auth and Storage configuration. It requires no new bucket, service credentials, or worker.
-2. Build the Next.js app with the locked npm workspace dependencies. Keep FastAPI on a host that can finish background jobs after a response and allows graceful shutdown. Learning work runs in the API process. An expired job can be retried from AI activity. Keep document processing on the existing CPU worker.
-3. Run the mandatory integration suite with `RUN_SUPABASE_INTEGRATION=1` and `--require-mandatory`. Run the browser suite with the offline provider and worker running, against the production build. It covers the learning loop, recovery from a failed autosave, and a revision conflict between tabs on desktop and mobile.
-4. Start with the offline provider on disposable data. External AI needs the existing server credentials and explicit per-course consent. Use synthetic material for any authorized live validation. Monitor pending duration, error codes, and reported token counts. Keep job configuration, model output, note content, student answers, and evidence out of logs.
