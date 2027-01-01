@@ -12,15 +12,19 @@ from .models import Download, Profile
 from .validation import ValidatedFile
 
 
+def storage_headers(key: str) -> dict[str, str]:
+    headers = {"apikey": key}
+    if key.startswith("eyJ"):
+        headers["Authorization"] = f"Bearer {key}"
+    return headers
+
+
 class Supabase:
     def __init__(self, settings: Settings, client: httpx.AsyncClient) -> None:
         self.settings = settings
         self.client = client
         self.public_key = settings.supabase_public_key.get_secret_value()
-        key = settings.supabase_storage_key.get_secret_value()
-        self.write_headers = {"apikey": key}
-        if key.startswith("eyJ"):
-            self.write_headers["Authorization"] = f"Bearer {key}"
+        self.write_headers = storage_headers(settings.supabase_storage_key.get_secret_value())
 
     def user_headers(self, token: str) -> dict[str, str]:
         return {"apikey": self.public_key, "Authorization": f"Bearer {token}"}

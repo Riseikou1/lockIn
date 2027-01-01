@@ -3,6 +3,7 @@ import asyncio
 import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import date, timedelta
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -12,7 +13,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from ai_buddy.config import BUCKET, Settings
+from ai_buddy.database import connection_pool
 from ai_buddy.errors import StorageError
+from ai_buddy.knowledge.parser import WorkerSettings
+from ai_buddy.knowledge.worker import cleanup_once
 from ai_buddy.main import create_app
 from ai_buddy.maintenance import reconcile
 from ai_buddy.supabase import Supabase
@@ -229,3 +233,96 @@ def test_due_recheck_removes_late_object(live):
     assert not supa.get(f"/storage/v1/object/info/{BUCKET}/{key}", headers=admin).is_success
     with psycopg.connect(settings.database_url.get_secret_value()) as connection:
         assert not connection.execute("select 1 from ai_buddy_private.storage_cleanup where object_key = %s", (key,)).fetchone()
+
+
+def test_library_placement_preserves_sources_and_blocks_cross_user_moves(live):
+    api, _, [(_, owner, *_), (_, other, *_)], _, _ = live.parts
+    folder = create(api, owner, "Readings").rsplit("/", 1)[1]
+    foreign = create(api, other, "Someone else's folder").rsplit("/", 1)[1]
+    assert api.post("/v1/folders", headers=owner, json={"title": "Child", "parent_id": foreign}).status_code == 404
+    child = api.post("/v1/folders", headers=owner, json={"title": "Child", "parent_id": folder}).raise_for_status().json()
+    child_id = child["id"]
+    upload = put(api, f"/v1/courses/{folder}", owner, uuid4()).raise_for_status().json()
+    move = f"/v1/library/files/{upload['id']}/folder"
+    try:
+        assert api.put(f"/v1/folders/{folder}", headers=owner, json={"title": "Readings", "parent_id": child_id}).status_code == 409
+        assert api.put(move, headers=owner, json={"folder_id": foreign}).status_code == 404
+        assert api.put(move, headers=other, json={"folder_id": foreign}).status_code == 404
+        assert api.put(move, headers=owner, json={"folder_id": child_id}).status_code == 204
+        listed = api.get(f"/v1/library/files?folder={child_id}", headers=owner).raise_for_status().json()
+        assert [(item["id"], item["course_id"]) for item in listed] == [(upload["id"], folder)]
+        assert api.get("/v1/library/activity", headers=owner).raise_for_status().json() == []
+        assert api.post(f"/v1/courses/{folder}/files/{upload['id']}/download", headers=owner).is_success
+        assert api.delete(f"/v1/folders/{folder}", headers=owner).status_code == 204
+        assert api.get("/v1/folders", headers=owner).json() == []
+        assert api.get("/v1/library/files", headers=owner).json() == []
+        assert api.post(f"/v1/folders/{folder}/restore", headers=owner).is_success
+        assert len(api.get("/v1/folders", headers=owner).json()) == 2
+    finally:
+        api.post(f"/v1/folders/{folder}/restore", headers=owner)
+        api.put(move, headers=owner, json={"folder_id": folder}).raise_for_status()
+        api.delete(f"/v1/courses/{child_id}", headers=owner).raise_for_status()
+
+
+def test_cleanup_worker_resumes_interrupted_deletion_and_rechecks_late_write(live, monkeypatch):
+    api, supa, [(owner_id, owner, *_), _other], _, admin = live.parts
+    course = create(api, owner)
+    row = put(api, course, owner, uuid4()).raise_for_status().json()
+    key = f"{owner_id}/{row['course_id']}/{row['id']}"
+    original = Supabase.remove
+
+    async def simulate_interruption(self, _key):
+        raise StorageError
+
+    monkeypatch.setattr(Supabase, "remove", simulate_interruption)
+    assert api.delete(course, headers=owner).json()["error"]["code"] == "cleanup_pending"
+    monkeypatch.setattr(Supabase, "remove", original)
+    settings = WorkerSettings()
+
+    async def recover():
+        pool = connection_pool(settings.worker_database_url.get_secret_value(), 2)
+        async with pool, httpx.AsyncClient(base_url=settings.supabase_url, trust_env=False) as storage:
+            async with pool.connection() as conn:
+                leased = await (await conn.execute("select * from ai_buddy_private.claim_storage_deletion()")).fetchone()
+                assert leased["object_key"] == key
+                # A worker that dies after claiming releases the transaction locks.
+                await conn.rollback()
+            assert await cleanup_once(pool, storage, admin)
+            assert await cleanup_once(pool, storage, admin)
+
+    asyncio.run(recover())
+    assert api.get(course, headers=owner).status_code == 404
+    assert not supa.get(f"/storage/v1/object/info/{BUCKET}/{key}", headers=admin).is_success
+    with psycopg.connect(Settings().database_url.get_secret_value()) as conn:
+        assert conn.execute("update ai_buddy_private.storage_cleanup set recheck_after = now() where object_key = %s", (key,)).rowcount == 1
+    assert supa.post(f"/storage/v1/object/{BUCKET}/{key}", headers={**admin, "Content-Type": "text/plain"}, content=b"Late write").is_success
+
+    async def recheck():
+        pool = connection_pool(settings.worker_database_url.get_secret_value(), 2)
+        async with pool, httpx.AsyncClient(base_url=settings.supabase_url, trust_env=False) as storage:
+            assert await cleanup_once(pool, storage, admin)
+
+    asyncio.run(recheck())
+    assert not supa.get(f"/storage/v1/object/info/{BUCKET}/{key}", headers=admin).is_success
+
+
+def test_study_plan_persists_task_changes_and_isolates_accounts(live):
+    api, _, [(_, owner, *_), (_, other, *_)], _, _ = live.parts
+    folder = create(api, owner, "Linear algebra").rsplit("/", 1)[1]
+    today = date.today()
+    body = {"starts_on": today.isoformat(), "exam_on": (today + timedelta(days=7)).isoformat(),
+            "minutes_per_day": 30, "session_minutes": 25, "folder_ids": [folder], "revision": 0}
+    path = "/v1/study-plan"
+    assert api.post(path, headers=other, json=body).status_code == 404
+    assert api.post(path, headers=owner, json={**body, "session_minutes": 45}).status_code == 422
+    plan = api.post(path, headers=owner, json=body).raise_for_status().json()
+    [task] = plan["tasks"]
+    assert (task["folder_id"], task["reason"], task["minutes"]) == (folder, "materials", 25)
+    edit = {"revision": plan["revision"], "status": "completed", "title": "Review eigenvalues", "day": task["day"]}
+    task_path = f"{path}/tasks/{task['id']}"
+    assert api.put(task_path, headers=other, json=edit).status_code == 409
+    changed = api.put(task_path, headers=owner, json=edit).raise_for_status().json()
+    assert changed["tasks"][0]["status"] == "completed"
+    assert api.get(path, headers=owner).json() == changed
+    assert api.get(path, headers=other).json() is None
+    assert api.put(task_path, headers=owner, json=edit).status_code == 409

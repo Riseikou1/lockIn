@@ -21,14 +21,17 @@ from starlette.exceptions import HTTPException
 from .config import BUCKET, Settings
 from .database import pool_for
 from .errors import AppError, StorageError
+from .folders import folder_routes
 from .knowledge.providers import provider_for
 from .knowledge.repository import Knowledge
 from .knowledge.routes import knowledge_routes
 from .knowledge.tutor import Tutor
 from .learning.jobs import Learning
+from .learning.explanations import explanation_routes
 from .learning.routes import learning_routes
 from .library import Library
 from .models import Course, CourseFields, Download, Limits, Material, MaterialName, Profile
+from .study_plan import study_plan_routes
 from .supabase import Supabase
 from .validation import TYPES, filename, validate_file
 
@@ -98,7 +101,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return error_response(request, exc.status_code, "http_error", str(exc.detail))
 
     async def unavailable(request: Request, exc: Exception):
-        log.warning(json.dumps({"event": "dependency_error", "type": type(exc).__name__, "request_id": request.state.request_id}))
+        dependency = getattr(request.state, "dependency", None)
+        if dependency is None and isinstance(exc, (psycopg.Error, PoolTimeout)):
+            dependency = "postgres"
+        if dependency is None and isinstance(exc, StorageError):
+            dependency = "storage"
+        log.warning(json.dumps({"event": "dependency_error", "type": type(exc).__name__,
+                                "dependency": dependency, "sqlstate": getattr(exc, "sqlstate", None),
+                                "request_id": request.state.request_id}))
         return error_response(request, 503, "service_unavailable", "A required service is temporarily unavailable. Try again.")
 
     for error in (psycopg.Error, PoolTimeout, StorageError, httpx.HTTPError):
@@ -118,6 +128,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     Store = Annotated[Library, Depends(library)]
     app.include_router(knowledge_routes(auth))
     app.include_router(learning_routes(auth))
+    app.include_router(folder_routes(auth))
+    app.include_router(study_plan_routes(auth))
+    app.include_router(explanation_routes(auth))
 
     @app.get("/healthz")
     async def health() -> dict[str, str]:
@@ -125,15 +138,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/readyz")
     async def ready(request: Request) -> dict[str, str]:
+        request.state.dependency = "postgres"
         async with request.app.state.pool.connection() as conn:
-            await conn.execute("select id from public.courses limit 0")
+            await conn.execute("select id, parent_id from public.courses limit 0")
             await conn.execute("select id from public.materials limit 0")
             await conn.execute("select consent_revision from ai_buddy_private.knowledge_preferences limit 0")
             await conn.execute("select grounding_us from ai_buddy_private.tutor_turns limit 0")
             await conn.execute("select note_id from ai_buddy_private.learning_note_attachments limit 0")
+            await conn.execute("select revision from ai_buddy_private.study_plans limit 0")
+            await conn.execute("select version from ai_buddy_private.explanation_jobs limit 0")
         service = request.app.state.supabase
+        request.state.dependency = "auth"
         response = await service.client.get("/auth/v1/health", headers={"apikey": service.public_key})
         response.raise_for_status()
+        request.state.dependency = "storage"
         bucket = await service.storage("GET", f"/bucket/{BUCKET}")
         if bucket.json().get("public") is not False:
             raise StorageError

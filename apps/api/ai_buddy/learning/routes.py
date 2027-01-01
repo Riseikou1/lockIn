@@ -200,4 +200,8 @@ def learning_routes(auth):
     async def progress(course: UUID, identity: Identity, service: Service):
         return await service.progress(identity[0].id, course)
 
+    @router.get("/mistakes", response_model=list[c.Mistake])
+    async def mistakes(course: UUID, identity: Identity, service: Service, offset: Offset = 0):
+        return await service.mistakes(identity[0].id, course, offset)
+
     return router

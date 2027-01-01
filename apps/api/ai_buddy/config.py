@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -19,6 +20,19 @@ def origin(value: str) -> str:
         raise ValueError("Use an HTTPS origin, or an HTTP loopback origin for local development")
     _ = url.port
     return f"{url.scheme}://{url.netloc}"
+
+
+def database_url_for(value: SecretStr, role: str) -> SecretStr:
+    url = urlsplit(value.get_secret_value())
+    if url.scheme not in {"postgresql", "postgres"} or not url.hostname or not url.path[1:]:
+        raise ValueError("Provide a PostgreSQL connection URL")
+    if url.hostname.endswith(".pooler.supabase.com"):
+        expected = re.escape(role) + r"\.[a-z0-9]{20}"
+        if not re.fullmatch(expected, url.username or ""):
+            raise ValueError(f"The Supabase shared pooler username must be {role}.<project-ref>")
+    elif url.username != role:
+        raise ValueError(f"Use the {role} database role")
+    return value
 
 
 class KnowledgeSettings(BaseSettings):
@@ -58,9 +72,4 @@ class Settings(KnowledgeSettings):
     @field_validator("database_url")
     @classmethod
     def validate_database(cls, value: SecretStr) -> SecretStr:
-        url = urlsplit(value.get_secret_value())
-        if url.scheme not in {"postgresql", "postgres"} or not url.hostname or not url.path[1:]:
-            raise ValueError("Provide a PostgreSQL connection URL")
-        if not url.username or url.username.split(".")[0] != "ai_buddy_api":
-            raise ValueError("Use the ai_buddy_api database role")
-        return value
+        return database_url_for(value, "ai_buddy_api")

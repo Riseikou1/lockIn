@@ -19,6 +19,8 @@ from psycopg_pool import PoolTimeout
 
 from ..config import BUCKET
 from ..database import connection_pool, one, scoped
+from ..learning.explanations import explanation_loop, explanation_once
+from ..supabase import storage_headers
 from .chunks import CHUNK_VERSION, make_chunks
 from .parser import ProcessingError, WorkerSettings, parse_document
 from .providers import DIMENSION, OpenAI, ProviderError, embed_batches, provider_for, vector_literal
@@ -118,10 +120,7 @@ class Worker:
         expected_key = "/".join(str(job[key]) for key in ("owner_id", "course_id", "material_id"))
         if source["object_key"] != expected_key or source["extension"] != path.suffix[1:]:
             raise ProcessingError("original_integrity_failed")
-        key = self.settings.worker_storage_key.get_secret_value()
-        headers = {"apikey": key}
-        if key.startswith("eyJ"):
-            headers["Authorization"] = f"Bearer {key}"
+        headers = storage_headers(self.settings.worker_storage_key.get_secret_value())
         digest, written = sha256(), 0
         try:
             async with asyncio.timeout(45):
@@ -281,13 +280,54 @@ class Worker:
         return True
 
 
+async def cleanup_once(pool, storage, headers: dict) -> bool:
+    async def remove(key: str) -> bool:
+        try:
+            async with asyncio.timeout(12):
+                response = await storage.request("DELETE", f"/storage/v1/object/{BUCKET}",
+                                                 headers=headers, json={"prefixes": [key]})
+                response.raise_for_status()
+                return True
+        except (httpx.HTTPError, TimeoutError):
+            log.warning("worker_storage_cleanup_retry")
+            return False
+
+    async with pool.connection() as conn:
+        await conn.execute("set local statement_timeout = '8s'")
+        item = await one(conn, f"select * from {SCHEMA}.claim_storage_deletion()")
+        if item and item["material_id"]:
+            removed = await remove(item["object_key"])
+            await conn.execute(f"select {SCHEMA}.finish_storage_deletion(%s, %s)", (item["material_id"], removed))
+    async with pool.connection() as conn:
+        await conn.execute("set local statement_timeout = '8s'")
+        item_due = await one(conn, f"select {SCHEMA}.claim_storage_recheck() as object_key")
+        if key := item_due["object_key"]:
+            removed = await remove(key)
+            await conn.execute(f"select {SCHEMA}.finish_storage_recheck(%s, %s)", (key, removed))
+    return item is not None or key is not None
+
+
+async def cleanup_loop(pool, storage, settings: WorkerSettings) -> None:
+    headers = storage_headers(settings.worker_storage_key.get_secret_value())
+    while True:
+        try:
+            worked = await cleanup_once(pool, storage, headers)
+        except (psycopg.Error, PoolTimeout):
+            log.warning("worker_storage_cleanup_database_unavailable")
+            worked = False
+        await asyncio.sleep(0.25 if worked else 5)
+
+
 async def readiness(pool, settings: WorkerSettings) -> None:
     async with pool.connection() as conn:
         await conn.execute("set local statement_timeout = '5s'")
         row = await one(conn, """select not pg_is_in_recovery() and coalesce(
             has_function_privilege(current_user,
                 to_regprocedure('ai_buddy_private.knowledge_job_snapshot(boolean)'), 'execute'),
-            false) as ready""")
+            false) and coalesce(has_function_privilege(current_user,
+                to_regprocedure('ai_buddy_private.claim_storage_deletion()'), 'execute'), false)
+                and coalesce(has_function_privilege(current_user,
+                to_regprocedure('ai_buddy_private.claim_explanation(text,text)'), 'execute'), false) as ready""")
     scratch_directory(settings.knowledge_scratch_dir)
     if not row["ready"] or not all(path.is_file() for path in
                                     (settings.knowledge_parser_python, settings.knowledge_parser_script)):
@@ -318,18 +358,26 @@ async def serve(args) -> None:
             async with httpx.AsyncClient(base_url=settings.supabase_url, trust_env=False, timeout=18) as storage:
                 async with httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(15, connect=4)) as provider:
                     worker = Worker(pool, storage, provider, settings)
-                    while True:
-                        try:
-                            worked = await worker.work_once()
-                        except (psycopg.Error, PoolTimeout):
-                            log.warning("knowledge_worker_database_unavailable")
-                            if args.once:
-                                raise
-                            worked = False
-                        if args.once:
-                            return
-                        if not worked:
-                            await asyncio.sleep(2)
+                    if args.once:
+                        await cleanup_once(pool, storage, storage_headers(settings.worker_storage_key.get_secret_value()))
+                        await explanation_once(pool, worker.provider, settings)
+                        await worker.work_once()
+                        return
+                    cleanup = asyncio.create_task(cleanup_loop(pool, storage, settings))
+                    explanations = asyncio.create_task(explanation_loop(pool, worker.provider, settings))
+                    try:
+                        while True:
+                            try:
+                                worked = await worker.work_once()
+                            except (psycopg.Error, PoolTimeout):
+                                log.warning("knowledge_worker_database_unavailable")
+                                worked = False
+                            if not worked:
+                                await asyncio.sleep(2)
+                    finally:
+                        cleanup.cancel()
+                        explanations.cancel()
+                        await asyncio.gather(cleanup, explanations, return_exceptions=True)
     finally:
         for sig in (signal.SIGINT, signal.SIGTERM):
             loop.remove_signal_handler(sig)

@@ -107,7 +107,7 @@ def ocr_image(image, tesseract: str, languages: list[str], temp: Path, timeout: 
         raster.unlink(missing_ok=True)
 
 
-def check_archive(source: Path, max_pages: int) -> tuple[int, int, bool]:
+def check_archive(source: Path, max_pages: int) -> tuple[int, int, bool, int]:
     from defusedxml import ElementTree
     office = "word" if source.suffix == ".docx" else "ppt"
     with ZipFile(source) as archive:
@@ -126,7 +126,15 @@ def check_archive(source: Path, max_pages: int) -> tuple[int, int, bool]:
             formulas += len(list(root.iter("{http://schemas.openxmlformats.org/officeDocument/2006/math}oMath")))
         pictures = sum(name.startswith(f"{office}/media/") and not name.endswith("/") for name in names)
         charts = any(name.startswith(f"{office}/charts/") and name.endswith(".xml") for name in names)
-        return formulas, pictures, charts
+        slide_count = 0
+        if office == "ppt":
+            manifest = archive.getinfo("ppt/presentation.xml")
+            if manifest.file_size > 4 * 1024**2:
+                raise ParseError("archive_limit")
+            presentation = ElementTree.fromstring(archive.read(manifest))
+            slide_count = len(presentation.findall("./p:sldIdLst/p:sldId",
+                                                   {"p": "http://schemas.openxmlformats.org/presentationml/2006/main"}))
+        return formulas, pictures, charts, slide_count
 
 
 def check_pdf(source: Path, maximum: int) -> int:
@@ -180,6 +188,7 @@ def parse(source: Path, args, tesseract: str | None) -> dict:
     if is_pdf:
         config.update({"layout": "docling-layout-heron", "table_structure": "tableformer-v2.3.0"})
         expected_pages = check_pdf(source, args.max_pages)
+        config["page_count"] = expected_pages
         expected_formulas = expected_pictures = 0
         if not args.models or not args.models.is_dir():
             raise ParseError("models_unavailable")
@@ -200,7 +209,9 @@ def parse(source: Path, args, tesseract: str | None) -> dict:
                                       format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)})
     else:
         expected_pages = 0
-        expected_formulas, expected_pictures, charts = check_archive(source, args.max_pages)
+        expected_formulas, expected_pictures, charts, slide_count = check_archive(source, args.max_pages)
+        if slide_count:
+            config["page_count"] = slide_count
         if charts:
             findings.append("embedded_charts_not_interpreted")
         converter = DocumentConverter(allowed_formats=[InputFormat.DOCX, InputFormat.PPTX])

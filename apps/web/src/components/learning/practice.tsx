@@ -15,11 +15,12 @@ import { Citations, LearningError } from './shared';
 
 export type PracticeItem = { kind: 'attempt' | 'deck'; id: string };
 
-export function Practice({ base, courseId, topics, open, onOpen, onGenerate }: {
+export function Practice({ base, courseId, topics, open, onOpen, onGenerate, initial = 'quiz', showMistakes = false }: {
   base: string; courseId: string; topics: Topic[]; open?: PracticeItem; onOpen: (item?: PracticeItem) => void;
   onGenerate: (kind: 'quiz' | 'cards') => void;
+  initial?: 'quiz' | 'cards'; showMistakes?: boolean;
 }) {
-  const [section, setSection] = useState<'quiz' | 'cards'>('quiz');
+  const [section, setSection] = useState<'quiz' | 'cards'>(initial);
   const [newDeck, setNewDeck] = useState(false);
   const quizzes = useResource<Quiz[]>(`${base}/quizzes`);
   const attempts = useResource<AttemptSummary[]>(`${base}/attempts`);
@@ -54,7 +55,7 @@ export function Practice({ base, courseId, topics, open, onOpen, onGenerate }: {
     </div>
     <LearningError message={error} />
     {open?.kind === 'attempt' && <QuizAttempt key={open.id} id={open.id} base={base} courseId={courseId}
-      quizzes={quizzes.data ?? []} back={back} retake={start} starting={!!busy} />}
+      quizzes={quizzes.data ?? []} back={back} retake={start} starting={!!busy} showMistakes={showMistakes} />}
     {open?.kind === 'deck' && <DeckWorkspace key={open.id} base={base} courseId={courseId} id={open.id}
       deck={decks.data?.find((item) => item.id === open.id)} topics={topics} onUpdate={decks.refresh} back={back} />}
     {!open && mode === 'quiz' && <div className="learning-panel">
@@ -102,15 +103,16 @@ export function Practice({ base, courseId, topics, open, onOpen, onGenerate }: {
   </section>;
 }
 
-function QuizAttempt({ id, base, courseId, quizzes, back, retake, starting }: {
-  id: string; base: string; courseId: string; quizzes: Quiz[]; back: () => void; retake: (quiz: string) => Promise<void>; starting: boolean;
+function QuizAttempt({ id, base, courseId, quizzes, back, retake, starting, showMistakes }: {
+  id: string; base: string; courseId: string; quizzes: Quiz[]; back: () => void; retake: (quiz: string) => Promise<void>;
+  starting: boolean; showMistakes: boolean;
 }) {
   const path = `${base}/attempts/${id}`;
   const resource = useResource<Attempt>(path);
   const refresh = resource.refresh;
   const data = resource.data;
   const [index, setIndex] = useState(0);
-  const [onlyMistakes, setOnlyMistakes] = useState(false);
+  const [onlyMistakes, setOnlyMistakes] = useState(showMistakes);
   const [cancelError, setCancelError] = useState('');
   const [canceling, setCanceling] = useState(false);
   useEffect(() => {

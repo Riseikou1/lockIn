@@ -33,6 +33,8 @@ class Course(BaseModel):
     status: Literal["active", "deleting"]
     created_at: datetime
     updated_at: datetime
+    parent_id: UUID | None = None
+    trashed_at: datetime | None = None
 
 
 class MaterialName(Payload):
@@ -51,6 +53,7 @@ class Material(BaseModel):
     created_at: datetime
     updated_at: datetime
     processing: Processing | None = None
+    library_folder_id: UUID | None = None
 
 
 class Download(BaseModel):

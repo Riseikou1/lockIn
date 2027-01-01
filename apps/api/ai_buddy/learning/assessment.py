@@ -15,7 +15,7 @@ from .workspace import (ANSWERS, ATTEMPTS, CARDS, DECKS, EVIDENCE, JOBS, QUESTIO
 INTERVALS = {"again": timedelta(minutes=10), "hard": timedelta(days=1),
              "good": timedelta(days=3), "easy": timedelta(days=7)}
 CONFIDENCE = {"again": "0", "hard": ".35", "good": ".7", "easy": "1"}
-MASTERY_VERSION = 1
+MASTERY_VERSION = 2
 SYMBOLS = re.compile(r"[=<>^_+*/\\²³∑∫±×÷−-]")
 
 
@@ -73,12 +73,11 @@ def offline_grade(data):
 
 def mastery(summary):
     attempts = summary["attempts"]
-    quiz, reviews = summary["quiz"], summary["reviews"]
+    quiz = summary["quiz"]
     if quiz is None:
         return None, "no_evidence"
-    combined = quiz if reviews is None else quiz * Decimal(".85") + reviews * Decimal(".15")
     cap = {1: 84, 2: 94}.get(attempts, 100)
-    score = min(cap, max(0, round(combined * 100)))
+    score = min(cap, max(0, round(quiz * 100)))
     return score, ("weak" if score < 40 else "developing" if score < 65 else "proficient" if score < 85 else "strong")
 
 
@@ -301,33 +300,54 @@ class Assessment:
     async def progress(self, owner, course):
         async with self.scope(owner, course) as conn:
             topics = await self.topics_rows(conn, course)
-            summaries = await many(conn, f"""with weighted as (
-                select *, case when assessed_at >= now() - interval '14 days' then 1.0
-                    when assessed_at >= now() - interval '45 days' then .65
-                    when assessed_at >= now() - interval '90 days' then .40 else .20 end as recency,
-                    case difficulty when 'beginner' then 1.0 when 'intermediate' then 1.25
-                        when 'advanced' then 1.5 else 1 end as weight
-                from {EVIDENCE} where course_id = %s
+            summaries = await many(conn, f"""with attempts as (
+                select coalesce(e.topic_id, q.topic_id) as topic_id, a.attempt_id, a.question_id,
+                    a.flagged, a.grade->>'method' as method, e.outcome,
+                    t.submitted_at, case q.difficulty when 'intermediate' then 1.25
+                      when 'advanced' then 1.5 else 1 end as weight,
+                    row_number() over (partition by coalesce(e.topic_id, q.topic_id), q.kind,
+                        regexp_replace(lower(btrim(q.prompt)), '[[:space:]]+', ' ', 'g')
+                        order by t.submitted_at, t.id, q.id) as exposure
+                from {ANSWERS} a join {QUESTIONS} q on q.id = a.question_id and q.course_id = a.course_id
+                join {ATTEMPTS} t on t.id = a.attempt_id and t.course_id = a.course_id
+                left join {EVIDENCE} e on e.attempt_id = a.attempt_id and e.question_id = a.question_id
+                where a.course_id = %s and t.status = 'submitted'
+            ), results as (
+                select topic_id, count(outcome) as graded_questions, count(distinct attempt_id) as attempts,
+                    count(distinct attempt_id) filter (where exposure = 1 and method = 'objective') as first_attempts,
+                    count(*) filter (where exposure = 1 and method = 'objective') as first_objective,
+                    count(*) filter (where exposure > 1) as repeated_questions,
+                    count(*) filter (where method = 'rubric') as rubric_questions,
+                    count(*) filter (where flagged) as flagged_questions,
+                    count(*) filter (where method = 'ungradable' and not flagged) as ungradable_questions,
+                    max(submitted_at) as last_assessment,
+                    sum(outcome * weight) filter (where exposure = 1 and method = 'objective') /
+                        nullif(sum(weight) filter (where exposure = 1 and (method = 'objective' or flagged)), 0) as quiz
+                from attempts group by topic_id
+            ), reviews as (
+                select topic_id, count(*) as review_count, avg(outcome) as reviews, max(assessed_at) as last_review
+                from {EVIDENCE} where course_id = %s and review_id is not null group by topic_id
             )
-            select t.id, count(w.question_id) as graded_questions, count(distinct w.attempt_id) as attempts,
-                count(w.review_id) as review_count, max(w.assessed_at) as last_practice,
-                max(w.assessed_at) filter (where w.attempt_id is not null) as last_assessment,
-                sum(w.outcome * w.recency * w.weight) filter (where w.attempt_id is not null)
-                    / nullif(sum(w.recency * w.weight) filter (where w.attempt_id is not null), 0) as quiz,
-                sum(w.outcome * w.recency) filter (where w.review_id is not null)
-                    / nullif(sum(w.recency) filter (where w.review_id is not null), 0) as reviews
-            from {TOPICS} t left join weighted w on w.topic_id = t.id
-            where t.course_id = %s and not t.archived group by t.id""", (course, course))
+            select t.id, coalesce(a.graded_questions, 0) as graded_questions, coalesce(a.attempts, 0) as attempts,
+                coalesce(a.first_attempts, 0) as first_attempts, coalesce(a.first_objective, 0) as first_objective,
+                coalesce(a.repeated_questions, 0) as repeated_questions, coalesce(a.rubric_questions, 0) as rubric_questions,
+                coalesce(a.flagged_questions, 0) as flagged_questions, coalesce(a.ungradable_questions, 0) as ungradable_questions,
+                coalesce(r.review_count, 0) as review_count, greatest(a.last_assessment, r.last_review) as last_practice,
+                a.last_assessment, a.quiz, r.reviews
+            from {TOPICS} t left join results a on (t.id = a.topic_id) left join reviews r on (t.id = r.topic_id)
+            where t.course_id = %s and not t.archived""", (course, course, course))
             lookup = {summary["id"]: summary for summary in summaries}
             records = []
             for topic in topics:
                 summary = lookup[topic["id"]]
-                score, level = mastery(summary)
+                score, level = mastery({"quiz": summary["quiz"], "attempts": summary["first_attempts"]})
                 records.append({"id": topic["id"], "name": topic["name"], "score": score, "level": level,
                                 "graded_questions": summary["graded_questions"], "attempts": summary["attempts"],
                                 "review_count": summary["review_count"], "last_assessment": summary["last_assessment"],
                                 "last_practice": summary["last_practice"], "quiz_average": summary["quiz"],
-                                "review_average": summary["reviews"]})
+                                "review_average": summary["reviews"],
+                                **{field: summary[field] for field in ("first_objective", "repeated_questions",
+                                   "rubric_questions", "flagged_questions", "ungradable_questions")}})
             history = await many(conn, f"""select a.id, a.quiz_id, q.title, a.score, a.submitted_at from {ATTEMPTS} a
                 join {QUIZZES} q on q.id = a.quiz_id where a.course_id = %s and a.status = 'submitted'
                 order by a.submitted_at desc, a.id limit 20""", (course,))
@@ -338,3 +358,18 @@ class Assessment:
             return {"version": MASTERY_VERSION, "topics": records, "attempts": history, "reviews": reviews,
                     "course_score": round(sum(assessed) / len(assessed)) if assessed else None,
                     "assessed_topics": len(assessed), "total_topics": len(records)}
+
+    async def mistakes(self, owner, course, offset):
+        async with self.scope(owner, course) as conn:
+            rows = await many(conn, f"""select a.attempt_id, a.question_id, q.prompt, a.answer, q.accepted,
+                q.explanation, q.citations, a.grade, t.name as topic, o.description as objective,
+                latest.submitted_at
+                from {ANSWERS} a join {ATTEMPTS} latest on latest.id = a.attempt_id and latest.course_id = a.course_id
+                join {QUESTIONS} q on q.id = a.question_id and q.course_id = a.course_id
+                join {TOPICS} t on t.id = q.topic_id and t.course_id = q.course_id
+                left join ai_buddy_private.learning_objectives o on o.id = q.objective_id and o.course_id = q.course_id
+                where a.course_id = %s and latest.status = 'submitted'
+                  and (a.grade->>'maximum_points')::numeric > 0
+                  and (a.grade->>'awarded_points')::numeric < (a.grade->>'maximum_points')::numeric
+                order by latest.submitted_at desc, a.question_id limit 50 offset %s""", (course, offset))
+            return await decorate_refs(conn, course, rows)

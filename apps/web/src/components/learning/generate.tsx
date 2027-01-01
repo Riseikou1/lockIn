@@ -7,6 +7,7 @@ import { api, errorText, formatDate, type Material } from '@/lib/api';
 import { issueText, type KnowledgeConfig } from '@/lib/knowledge';
 import { jobProblem, jobsLabels, questionLabels, type GenerateFrom, type Job, type Note, type NoteSummary, type QuestionKind, type Topic } from '@/lib/learning';
 import { useResource } from '@/lib/use-resource';
+import { useLocale } from '@/lib/locale';
 import { Dialog } from '../dialog';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
@@ -19,6 +20,7 @@ const questionTypes = Object.keys(questionLabels) as QuestionKind[];
 export function GenerateDialog({ base, files, topics, from, onClose, onJob }: {
   base: string; files: Material[]; topics: Topic[]; from: GenerateFrom; onClose: () => void; onJob: (job: Job) => void;
 }) {
+  const { output, t } = useLocale();
   const [sources, setSources] = useState<string[] | null>(from.source ? [from.source] : null);
   const [selectedTopics, setSelectedTopics] = useState<string[]>(from.topic ? [from.topic] : []);
   const [objectives, setObjectives] = useState<string[]>([]);
@@ -86,8 +88,8 @@ export function GenerateDialog({ base, files, topics, from, onClose, onJob }: {
           </div>}
         </div>)}</div>
       </fieldset>}
-      <label htmlFor="generation-language">Output language</label>
-      <Input id="generation-language" name="language" required defaultValue="English" maxLength={40} />
+      <label htmlFor="generation-language">{t('Output language', '생성 언어')}</label>
+      <Input id="generation-language" name="language" required defaultValue={output === 'ko' ? 'Korean' : 'English'} maxLength={40} />
       {kind === 'notes' && <>
         <label htmlFor="generation-mode">Study note format</label>
         <select id="generation-mode" name="mode" className="field">

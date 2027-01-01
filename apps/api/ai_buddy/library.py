@@ -11,7 +11,7 @@ from .models import CourseFields
 from .supabase import Supabase
 from .validation import ValidatedFile, filename
 
-COURSE_FIELDS = "id, title, description, status, created_at, updated_at"
+COURSE_FIELDS = "id, title, description, status, created_at, updated_at, parent_id, trashed_at"
 ORDER = {"recent": "updated_at desc, id", "title": "lower(title), id", "oldest": "created_at, id"}
 
 
@@ -164,7 +164,12 @@ class Library:
 
     async def delete_course(self, owner: UUID, course: UUID) -> None:
         async with scoped(self.pool, owner) as conn:
+            await conn.execute("select ai_buddy_private.lock_library_tree(%s)", (owner,))
             await self.course(conn, course, lock=True)
+            if await one(conn, """select 1 where exists (select 1 from public.courses where parent_id = %s)
+                or exists (select 1 from public.materials where library_folder_id = %s
+                           or (course_id = %s and library_folder_id is not null))""", (course, course, course)):
+                raise AppError(409, "folder_delete_conflict", "Move this folder to Trash to keep its related material.")
             await conn.execute("update public.courses set status = 'deleting' where id = %s", (course,))
             await conn.execute("update public.materials set status = 'deleting' where course_id = %s", (course,))
         while True:

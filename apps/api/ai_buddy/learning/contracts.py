@@ -274,6 +274,25 @@ class Mastery(BaseModel):
     last_practice: datetime | None
     quiz_average: float | None
     review_average: float | None
+    first_objective: int
+    repeated_questions: int
+    rubric_questions: int
+    flagged_questions: int
+    ungradable_questions: int
+
+
+class Mistake(BaseModel):
+    attempt_id: UUID
+    question_id: UUID
+    prompt: str
+    answer: str
+    accepted: list[str]
+    explanation: str
+    citations: list[Citation]
+    grade: Grade
+    topic: str
+    objective: str | None
+    submitted_at: datetime
 
 
 class AttemptActivity(BaseModel):

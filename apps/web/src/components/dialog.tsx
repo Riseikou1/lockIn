@@ -19,7 +19,9 @@ export function Dialog({ title, description, onClose, busy, children }: Readonly
     <div className="dialog-head"><h2 id={`${id}-title`}>{title}</h2>
       <Button variant="ghost" size="icon" disabled={busy} onClick={onClose} aria-label="Close dialog"><X size={18} aria-hidden /></Button>
     </div>
-    {description && <p id={`${id}-desc`} className="dialog-description">{description}</p>}
-    {children}
+    <div className="dialog-body">
+      {description && <p id={`${id}-desc`} className="dialog-description">{description}</p>}
+      {children}
+    </div>
   </dialog>;
 }

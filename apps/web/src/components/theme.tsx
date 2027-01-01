@@ -2,10 +2,11 @@
 
 import { useSyncExternalStore } from 'react';
 import { Laptop, Moon, Sun } from 'lucide-react';
+import { useLocale } from '@/lib/locale';
 
 const themeKey = 'ai-buddy-theme';
 const themeEvent = 'ai-buddy-theme-change';
-const choices = [{ id: 'system', title: 'System', icon: Laptop }, { id: 'light', title: 'Light', icon: Sun }, { id: 'dark', title: 'Dark', icon: Moon }] as const;
+const choices = [{ id: 'system', title: 'System', ko: '시스템', icon: Laptop }, { id: 'light', title: 'Light', ko: '라이트', icon: Sun }, { id: 'dark', title: 'Dark', ko: '다크', icon: Moon }] as const;
 type Theme = typeof choices[number]['id'];
 
 
@@ -29,11 +30,12 @@ function choose(theme: Theme) {
 }
 
 export function ThemePicker() {
+  const { t } = useLocale();
   const active = useSyncExternalStore(subscribe, savedTheme, () => 'system');
-  return <fieldset className="theme-options" aria-label="Color theme">
-    {choices.map(({ id, title, icon: Icon }) => <label className={active === id ? 'theme-option selected' : 'theme-option'} key={id}>
+  return <fieldset className="theme-options" aria-label={t('Color theme', '색상 테마')}>
+    {choices.map(({ id, title, ko, icon: Icon }) => <label className={active === id ? 'theme-option selected' : 'theme-option'} key={id}>
       <input type="radio" name="theme" value={id} checked={active === id} onChange={() => choose(id)} />
-      <Icon aria-hidden size={19} /><span>{title}</span>
+      <Icon aria-hidden size={19} /><span>{t(title, ko)}</span>
     </label>)}
   </fieldset>;
 }

@@ -128,7 +128,7 @@ def test_short_answer_contract():
 
 @pytest.mark.parametrize("quiz,review,attempts,expected", [
     (None, "1", 0, (None, "no_evidence")),
-    ("0", "1", 3, (15, "weak")),
+    ("0", "1", 3, (0, "weak")),
     ("1", "0", 1, (84, "proficient")),
     ("1", None, 2, (94, "strong")),
     ("1", "1", 3, (100, "strong")),

@@ -12,8 +12,9 @@ import { Input } from './ui/input';
 export type OpenSource = { material: string } | { evidence: Evidence };
 const EMPTY: Material[] = [];
 
-export function KnowledgeWorkspace({ courseId, files = EMPTY, source, onSource, onSaveNote }: {
+export function KnowledgeWorkspace({ courseId, files = EMPTY, source, onSource, onSaveNote, pinned }: {
   courseId: string; files?: Material[]; source?: OpenSource; onSource: (source?: OpenSource) => void; onSaveNote: (turn: string) => Promise<void>;
+  pinned?: string;
 }) {
   const base = `/courses/${courseId}`;
   const config = useResource<KnowledgeConfig>(`${base}/knowledge/config`);
@@ -64,7 +65,7 @@ export function KnowledgeWorkspace({ courseId, files = EMPTY, source, onSource, 
           base={base} courseId={courseId} source={source} stamp={fingerprint} close={() => onSource()} />
           : <SourceSearch base={base} stamp={fingerprint} open={(evidence) => onSource({ evidence })} />}
       </section>
-      <TutorPanel base={base} config={config.data} files={files} stamp={fingerprint} onSaveNote={onSaveNote}
+      <TutorPanel base={base} config={config.data} files={files} stamp={fingerprint} onSaveNote={onSaveNote} pinned={pinned}
         open={(evidence) => { onSource({ evidence }); sourceTitle.current?.scrollIntoView({ block: 'nearest' }); }} />
     </div>
   </section>;
@@ -159,22 +160,25 @@ function SourceView({ base, source, stamp, courseId, close }: {
   </div>;
 }
 
-function TutorPanel({ base, config, files, stamp, open, onSaveNote }: {
+function TutorPanel({ base, config, files, stamp, open, onSaveNote, pinned }: {
   base: string; config?: KnowledgeConfig; files: Material[]; stamp: string; open: (row: Evidence) => void; onSaveNote: (turn: string) => Promise<void>;
+  pinned?: string;
 }) {
   const conversations = useResource<Conversation[]>(`${base}/tutor/conversations`);
   const [chosen, setChosen] = useState('');
   const [created, setCreated] = useState<Conversation>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const active = conversations.data?.find((item) => item.id === chosen) ?? (created?.id === chosen ? created : undefined)
-    ?? conversations.data?.[0];
+  const available = conversations.data?.filter((item) => !pinned ||
+    (item.source_ids?.length === 1 && item.source_ids[0] === pinned));
+  const active = available?.find((item) => item.id === chosen) ?? (created?.id === chosen ? created : undefined)
+    ?? available?.[0];
 
   async function create() {
     setBusy(true);
     setError('');
     try {
-      const thread = await api<Conversation>(`${base}/tutor/conversations`, { method: 'POST', body: {} });
+      const thread = await api<Conversation>(`${base}/tutor/conversations`, { method: 'POST', body: pinned ? { source_ids: [pinned] } : {} });
       setCreated(thread);
       setChosen(thread.id);
       conversations.refresh();
@@ -188,12 +192,12 @@ function TutorPanel({ base, config, files, stamp, open, onSaveNote }: {
   return <section className="knowledge-panel" aria-labelledby="tutor-heading">
     <h3 id="tutor-heading"><BookOpen size={18} aria-hidden /> AI Tutor</h3>
     <div className="knowledge-controls">
-      {(conversations.data?.length || created) ? <>
+      {(available?.length || created) ? <>
         <label className="sr-only" htmlFor="tutor-thread">Conversation history</label>
         <select id="tutor-thread" className="knowledge-select" value={active?.id ?? ''}
           onChange={(event) => setChosen(event.currentTarget.value)}>
-          {created && !conversations.data?.some(({ id }) => id === created.id) && <option value={created.id}>{created.title}</option>}
-          {conversations.data?.map((item) => <option value={item.id} key={item.id}>{item.title}</option>)}
+          {created && !available?.some(({ id }) => id === created.id) && <option value={created.id}>{created.title}</option>}
+          {available?.map((item) => <option value={item.id} key={item.id}>{item.title}</option>)}
         </select>
       </> : null}
       <Button variant="secondary" size="small" onClick={() => void create()} disabled={busy || !config?.can_tutor}><Plus size={16} aria-hidden /> New conversation</Button>
@@ -201,14 +205,15 @@ function TutorPanel({ base, config, files, stamp, open, onSaveNote }: {
     {error && <p className="error-box" role="alert">{error}</p>}
     {conversations.error && <ErrorState message={conversations.error} onRetry={conversations.refresh} />}
     {active ? <Thread key={active.id} base={base} thread={active} files={files} stamp={stamp}
-      enabled={Boolean(config?.can_tutor)} indexModel={config?.embedding_model} open={open} onSent={conversations.refresh} onSaveNote={onSaveNote} />
+      enabled={Boolean(config?.can_tutor)} indexModel={config?.embedding_model} open={open} onSent={conversations.refresh} onSaveNote={onSaveNote} pinned={pinned} />
       : <p className="knowledge-muted">{config?.can_tutor ? 'Start a conversation to ask about your course sources.' : 'Enable a configured AI provider to ask questions.'}</p>}
   </section>;
 }
 
-function Thread({ base, thread, files, stamp, enabled, indexModel, open, onSent, onSaveNote }: {
+function Thread({ base, thread, files, stamp, enabled, indexModel, open, onSent, onSaveNote, pinned }: {
   base: string; thread: Conversation; files: Material[]; stamp: string; enabled: boolean; indexModel?: string | null;
   open: (row: Evidence) => void; onSent: () => void; onSaveNote: (turn: string) => Promise<void>;
+  pinned?: string;
 }) {
   const path = `${base}/tutor/conversations/${thread.id}/turns`;
   const [savingNote, setSavingNote] = useState('');
@@ -236,7 +241,7 @@ function Thread({ base, thread, files, stamp, enabled, indexModel, open, onSent,
   async function send(text: string, style: Turn['mode'], sources: string[] | null) {
     setError('');
     if (!text.trim() || !enabled || busy || pending) return;
-    const sourceIds = sources?.filter((id) => eligible.some((file) => file.id === id)) ?? null;
+    const sourceIds = (pinned ? [pinned] : sources)?.filter((id) => eligible.some((file) => file.id === id)) ?? null;
     if (sourceIds?.length === 0) { setError('Select at least one indexed file.'); return; }
     const signature = JSON.stringify([text, style, sourceIds]);
     if (request.current?.signature !== signature) request.current = { id: crypto.randomUUID(), signature };
@@ -299,7 +304,8 @@ function Thread({ base, thread, files, stamp, enabled, indexModel, open, onSent,
     {noteError && <p role="alert" className="error-box">{noteError}</p>}
     {eligible.length === 0 && <p className="knowledge-muted">Add or reprocess course materials to make sources available to the tutor.</p>}
     <form className="tutor-form" onSubmit={(event) => { event.preventDefault(); void send(question, mode, selected); }}>
-      <fieldset className="tutor-sources" disabled={!enabled || busy || !!pending || eligible.length === 0}>
+      {pinned ? <p className="knowledge-muted">Source: {files.find(({ id }) => id === pinned)?.display_name}</p> :
+        <fieldset className="tutor-sources" disabled={!enabled || busy || !!pending || eligible.length === 0}>
         <legend>Question sources</legend>
         <label><input type="checkbox" checked={selected === null}
           onChange={(event) => setSelected(event.currentTarget.checked ? null : [])} /> All indexed materials</label>
@@ -307,7 +313,7 @@ function Thread({ base, thread, files, stamp, enabled, indexModel, open, onSent,
           {eligible.map((file) => <label key={file.id}><input type="checkbox" checked={selected.includes(file.id)}
             onChange={(event) => setSelected(event.currentTarget.checked ? [...selected, file.id].slice(0, 32) : selected.filter((id) => id !== file.id))} /> {file.display_name}</label>)}
         </div>}
-      </fieldset>
+      </fieldset>}
       <label htmlFor="tutor-question">Ask a question</label>
       <textarea id="tutor-question" value={question} maxLength={3000} required
         onChange={(event) => setQuestion(event.currentTarget.value)} placeholder="What would you like to understand?" />

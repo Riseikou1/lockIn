@@ -12,6 +12,8 @@ export interface Course {
   status: 'active' | 'deleting';
   created_at: string;
   updated_at: string;
+  parent_id: string | null;
+  trashed_at: string | null;
 }
 
 export interface Material {
@@ -24,6 +26,7 @@ export interface Material {
   size_bytes: number;
   status: 'uploading' | 'uploaded' | 'failed' | 'deleting';
   processing: Processing | null;
+  library_folder_id: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -32,7 +35,7 @@ export interface Profile { id: string; email: string | null; provider: string | 
 export interface Limits { max_upload_bytes: number; allowed_extensions: string[] }
 
 export class ApiError extends Error {
-  constructor(public status: number, public code: string, message: string) { super(message); }
+  constructor(public status: number, public code: string, message: string, public requestId?: string) { super(message); }
 }
 
 export function errorText(error: unknown) {
@@ -47,8 +50,9 @@ async function accessToken() {
 }
 
 function apiError(status: number, payload: unknown) {
-  const body = payload as { error?: { code?: string; message?: string } } | null;
-  return new ApiError(status, body?.error?.code ?? 'request_failed', body?.error?.message ?? 'The workspace could not complete this request. Try again.');
+  const body = payload as { error?: { code?: string; message?: string; request_id?: string } } | null;
+  return new ApiError(status, body?.error?.code ?? 'request_failed',
+    body?.error?.message ?? 'The workspace could not complete this request. Try again.', body?.error?.request_id);
 }
 
 export async function api<T>(path: string, options: { method?: string; body?: object; signal?: AbortSignal } = {}): Promise<T> {
@@ -85,12 +89,17 @@ export async function uploadFile(courseId: string, id: string, file: File, progr
   });
 }
 
-export async function downloadFile(courseId: string, materialId: string) {
-  const { url } = await api<{ url: string; expires_in: number }>(`/courses/${courseId}/files/${materialId}/download`, { method: 'POST' });
+export async function materialUrl(courseId: string, materialId: string, signal?: AbortSignal) {
+  const { url } = await api<{ url: string; expires_in: number }>(`/courses/${courseId}/files/${materialId}/download`, { method: 'POST', signal });
   const target = new URL(url);
   if (target.origin !== authUrl || !target.pathname.startsWith('/storage/v1/object/sign/course-materials/')) {
     throw new ApiError(503, 'invalid_download', 'The download link could not be verified.');
   }
+  return target;
+}
+
+export async function downloadFile(courseId: string, materialId: string) {
+  const target = await materialUrl(courseId, materialId);
   const link = document.createElement('a');
   link.href = target.href;
   link.referrerPolicy = 'no-referrer';

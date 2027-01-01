@@ -8,7 +8,7 @@ from pathlib import Path
 
 from pydantic import AliasChoices, Field, SecretStr, field_validator
 
-from ..config import API_DIR, KnowledgeSettings, origin
+from ..config import API_DIR, KnowledgeSettings, database_url_for, origin
 from .contracts import Block, Locator
 
 MAX_TEXT = 400_000
@@ -37,12 +37,7 @@ class WorkerSettings(KnowledgeSettings):
     @field_validator("worker_database_url")
     @classmethod
     def check_worker_role(cls, value: SecretStr) -> SecretStr:
-        from urllib.parse import urlsplit
-        url = urlsplit(value.get_secret_value())
-        if (url.scheme not in {"postgresql", "postgres"} or not url.hostname or not url.path[1:]
-                or (url.username or "").split(".")[0] != "ai_buddy_worker"):
-            raise ValueError("Use the ai_buddy_worker database role")
-        return value
+        return database_url_for(value, "ai_buddy_worker")
 
 
 class ProcessingError(Exception):

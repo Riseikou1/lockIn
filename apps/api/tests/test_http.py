@@ -2,7 +2,9 @@ import httpx
 import pytest
 
 from ai_buddy.errors import AppError
+from ai_buddy.config import database_url_for
 from ai_buddy.supabase import Supabase
+from pydantic import SecretStr
 
 
 @pytest.mark.parametrize(("method", "path"), [("GET", "/v1/me"), ("GET", "/v1/limits"), ("GET", "/v1/courses"),
@@ -34,3 +36,14 @@ def test_health_and_cors(anonymous_client):
                                                                     "Access-Control-Request-Headers": "Authorization,X-Filename"})
         assert response.status_code == expected
         assert ("access-control-allow-origin" in response.headers) == (expected == 200)
+
+
+@pytest.mark.parametrize("role", ["ai_buddy_api", "ai_buddy_worker"])
+def test_shared_pooler_rejects_an_extra_database_username(role):
+    host = "aws-0-eu-west-1.pooler.supabase.com:5432/postgres"
+    ref = "abcdefghijklmnopqrst"
+    correct = SecretStr(f"postgresql://{role}.{ref}:example@{host}")
+    assert database_url_for(correct, role) == correct
+    for malformed in [role, f"{role}.postgres", f"{role}.postgres.{ref}"]:
+        with pytest.raises(ValueError, match="pooler username"):
+            database_url_for(SecretStr(f"postgresql://{malformed}:example@{host}"), role)

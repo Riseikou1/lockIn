@@ -15,7 +15,7 @@ const studyText = [
   'The growth equation is $N = N_0 e^{rt}$.',
 ].join('\n');
 
-test('student completes the course learning loop and recovers notebook edits', async ({ page, context, request }) => {
+test('student completes the course learning loop and recovers notebook edits', async ({ page, context, request }, testInfo) => {
   test.setTimeout(100_000);
   const rootEnv = readRootEnv();
   const env = publicEnv(rootEnv);
@@ -41,10 +41,10 @@ test('student completes the course learning loop and recovers notebook edits', a
     await page.getByLabel('Email', { exact: true }).fill(email);
     await page.getByLabel('Password', { exact: true }).fill(password);
     await page.getByRole('button', { name: 'Sign in with email' }).click();
-    await expect(page.getByRole('heading', { name: 'Study overview' })).toBeVisible();
-    await page.getByRole('button', { name: 'New course' }).first().click();
-    await page.getByLabel('Course title').fill('Ecology seminar');
-    await page.getByRole('button', { name: 'Create course' }).click();
+    await expect(page.getByRole('heading', { name: 'Study workspace' })).toBeVisible();
+    await page.getByRole('button', { name: 'Create folder' }).first().click();
+    await page.getByLabel('Folder name').fill('Ecology seminar');
+    await page.getByRole('dialog').getByRole('button', { name: 'Create folder' }).click();
     await expect(page.getByRole('heading', { name: 'Ecology seminar' })).toBeVisible();
     await page.getByTestId('material-picker').setInputFiles({ name: 'Ecology.txt', mimeType: 'text/plain', buffer: Buffer.from(studyText) });
     const material = page.getByRole('listitem').filter({ hasText: 'Ecology.txt' });
@@ -156,6 +156,25 @@ test('student completes the course learning loop and recovers notebook edits', a
     await expect(editor).toContainText('My field observation.');
     await page.getByText('Attachments', { exact: true }).click();
     await expect(attachedFile).toBeVisible();
+    await sections.getByRole('button', { name: 'Mistakes', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Mistake Notebook' })).toBeVisible();
+    await expect(page.getByText('Accepted answers').first()).toBeVisible();
+    await page.goto('/workspace/progress');
+    await page.getByText('Create an exam plan', { exact: true }).click();
+    const start = new Date();
+    const exam = new Date(start.valueOf() + 7 * 24 * 60 * 60 * 1000);
+    await page.getByLabel('Start date').fill(start.toISOString().slice(0, 10));
+    await page.getByLabel('Exam date').fill(exam.toISOString().slice(0, 10));
+    await page.getByRole('checkbox', { name: 'Ecology seminar' }).check();
+    await page.getByRole('button', { name: 'Generate plan' }).click();
+    await expect(page.getByText('Proposed', { exact: false }).first()).toBeVisible();
+    const task = page.locator('.plan-task-list li').first();
+    await task.getByText('Edit task', { exact: true }).click();
+    await task.getByRole('combobox', { name: 'Status', exact: true }).selectOption('completed');
+    await task.getByRole('button', { name: 'Save task' }).click();
+    await page.reload();
+    await expect(page.getByText(/min · Completed/)).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath('study-plan.png') });
   } finally {
     const token = await request.post(`${url}/auth/v1/token?grant_type=password`, { headers: { apikey: publicKey }, data: { email, password } });
     expect(token.ok()).toBeTruthy();

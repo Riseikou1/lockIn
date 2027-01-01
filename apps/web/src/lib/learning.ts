@@ -113,6 +113,11 @@ export interface Mastery {
   last_practice: string | null;
   quiz_average: number | null;
   review_average: number | null;
+  first_objective: number;
+  repeated_questions: number;
+  rubric_questions: number;
+  flagged_questions: number;
+  ungradable_questions: number;
 }
 
 export interface Progress {

@@ -5,6 +5,7 @@ import { ChartNoAxesColumnIncreasing, Plus, Sparkles } from 'lucide-react';
 import { api, errorText, formatDate, type Material } from '@/lib/api';
 import type { GenerateFrom, Mastery, Progress as ProgressData, Topic } from '@/lib/learning';
 import { useResource } from '@/lib/use-resource';
+import { useLocale } from '@/lib/locale';
 import { DeleteModal } from '../course-modal';
 import { Dialog } from '../dialog';
 import { EmptyState, ErrorState, Skeleton } from '../states';
@@ -21,6 +22,7 @@ export function Progress({ base, courseId, topics, files, onChange, onGenerate, 
   base: string; courseId: string; topics: Topic[]; files: Material[]; onChange: () => void;
   onGenerate: (from: GenerateFrom) => void; onAttempt: (id: string) => void;
 }) {
+  const { t } = useLocale();
   const progress = useResource<ProgressData>(`${base}/progress`);
   const [form, setForm] = useState<Topic | 'new'>();
   const [archive, setArchive] = useState<Topic>();
@@ -29,6 +31,9 @@ export function Progress({ base, courseId, topics, files, onChange, onGenerate, 
   const data = progress.data;
   const rows = [...(data?.topics ?? [])].sort((left, right) => sort === 'name'
     ? left.name.localeCompare(right.name) : (left.score ?? -1) - (right.score ?? -1) || left.name.localeCompare(right.name));
+  const recommendations = [...(data?.topics ?? [])].filter((item) => item.score == null || item.score < 65 || item.first_objective < 5)
+    .sort((a, b) => Number(a.score == null) - Number(b.score == null) || (a.score ?? 0) - (b.score ?? 0) ||
+      a.first_objective - b.first_objective || a.id.localeCompare(b.id)).slice(0, 3);
   function refresh() { onChange(); progress.refresh(); }
 
   return <section aria-labelledby="progress-heading">
@@ -46,6 +51,15 @@ export function Progress({ base, courseId, topics, files, onChange, onGenerate, 
         <div><h3>Course mastery estimate</h3><strong>{data.course_score == null ? 'Awaiting assessment' : `${data.course_score} / 100`}</strong></div>
         <p>{data.assessed_topics} of {data.total_topics} topics assessed</p>
       </div>
+      {!!recommendations.length && <section className="learning-panel" aria-labelledby="next-practice">
+        <h3 id="next-practice">{t('Recommended practice', '추천 연습')}</h3>
+        <ul className="learning-list">{recommendations.map((item) => <li className="learning-row" key={item.id}>
+          <div><strong>{item.name}</strong><p>{item.score == null ? t('This topic has no first-attempt objective results.', '이 주제의 첫 시도 객관식 평가 기록이 없습니다.') :
+            item.score < 65 ? t(`First-attempt mastery is estimated at ${item.score}/100.`, `첫 시도 숙달도 추정치는 ${item.score}/100입니다.`) :
+              t(`Only ${item.first_objective} distinct questions assessed this topic.`, `이 주제에서 서로 다른 문항 ${item.first_objective}개가 평가되었습니다.`)}</p></div>
+          <Button size="small" variant="secondary" onClick={() => onGenerate({ kind: 'quiz', topic: item.id })}>{t('Generate practice', '연습 만들기')}</Button>
+        </li>)}</ul>
+      </section>}
       <div className="learning-heading"><h3>Topic mastery</h3>
         <div className="learning-sort"><label htmlFor="topic-sort">Sort by</label>
           <select id="topic-sort" className="knowledge-select" value={sort} onChange={(event) => setSort(event.currentTarget.value as 'needs' | 'name')}>
@@ -63,6 +77,8 @@ export function Progress({ base, courseId, topics, files, onChange, onGenerate, 
           </div>
           {item.score != null && <progress value={item.score} max={100} aria-label={`${item.name} mastery`} />}
           <p className="knowledge-muted">{item.graded_questions} graded questions · {item.attempts} attempts · {item.review_count} card reviews</p>
+          <p className="knowledge-muted">{item.first_objective} {t('first-attempt objective', '첫 시도 객관식')} · {item.repeated_questions} {t('repeated', '반복')} ·
+            {' '}{item.rubric_questions} {t('rubric-graded', '루브릭 채점')} · {item.flagged_questions} {t('flagged', '신고')} · {item.ungradable_questions} {t('ungradable', '채점 불가')}</p>
           <p className="knowledge-muted">{item.last_assessment ? `Last assessment ${formatDate(item.last_assessment)}` : 'No completed assessment'}
             {item.last_practice ? ` · Last practice ${formatDate(item.last_practice)}` : ''}</p>
           <details><summary>Evidence and topic details</summary>
@@ -86,7 +102,10 @@ export function Progress({ base, courseId, topics, files, onChange, onGenerate, 
           </details>
         </li>;
       })}</ul>
-      <p className="knowledge-muted mastery-explanation">Mastery is a study estimate. Quiz performance carries 85% or more of the score. Difficulty and recent practice affect the weights, and one scored attempt can reach 84. Flashcard confidence alone leaves a topic unassessed.</p>
+      <p className="knowledge-muted mastery-explanation">{t(
+        `Mastery v${data.version} uses the first objectively graded exposure to each distinct question. Difficulty affects the weights. Reports of ambiguous questions remain visible in coverage. Rubric grades, repeated practice, and flashcard confidence are shown separately.`,
+        `숙달도 v${data.version}는 서로 다른 문항의 첫 객관 채점 결과를 사용하며 난이도에 따라 가중치를 적용합니다. 신고 문항은 평가 범위에 표시됩니다. 루브릭 채점, 반복 연습, 플래시카드 자신감은 별도로 표시됩니다.`,
+      )}</p>
       <div className="progress-history">
         <section className="learning-panel" aria-labelledby="quiz-history">
           <h3 id="quiz-history">Quiz history</h3>

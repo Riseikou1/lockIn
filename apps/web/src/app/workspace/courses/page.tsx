@@ -1,4 +1,4 @@
-import { CourseLibrary } from '@/components/course-library';
+import { WorkspaceLibrary } from '@/components/library-workspace';
 
-export const metadata = { title: 'Course library' };
-export default function Page() { return <CourseLibrary />; }
+export const metadata = { title: 'My Library' };
+export default function Page() { return <WorkspaceLibrary />; }

@@ -8,8 +8,12 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
+import psycopg
 
+from ai_buddy.config import Settings
+from ai_buddy.database import connection_pool
 from ai_buddy.knowledge.providers import Offline, OpenAI, ProviderError
+from ai_buddy.learning.explanations import explanation_once
 from test_integration import create, live, put, pytestmark  # noqa: F401
 from test_knowledge_integration import ingest, question, thread_path, worker  # noqa: F401
 from test_learning import STUDY_TEXT
@@ -37,6 +41,51 @@ def material(api, course, auth, worker):
 def topic(api, base, auth, source):
     return api.post(base + "/topics", headers=auth, json={"name": "Ecosystems", "objectives": ["Explain succession"],
                     "source_ids": [source]}).raise_for_status().json()
+
+
+def test_explanations_resume_by_unit_and_cache_by_revision(live, worker):
+    api, auth, stranger, course, _ = endpoints(live)
+    text = "# Energy\nSolar cells generate an electric current.\n# Energy storage\nBatteries store chemical energy."
+    source = put(api, course, auth, uuid4(), text.encode(), "Energy.md").raise_for_status().json()["id"]
+    ingest(worker)
+    path = f"{course}/files/{source}/explanations"
+    catalog = api.get(path + "/catalog", headers=auth).raise_for_status().json()
+    assert [unit["locator"]["section"] for unit in catalog["units"]] == ["Energy", "Energy storage"]
+    settings = {"language": "ko", "detail": "standard", "request_id": str(uuid4())}
+    job = api.post(path, headers=auth, json=settings).raise_for_status().json()
+    assert api.post(path, headers=auth, json=settings).json()["id"] == job["id"]
+    job_path = f"{path}/{job['id']}"
+    assert api.get(job_path, headers=stranger).status_code == 404
+    assert api.put(job_path, headers=auth, json={"action": "pause"}).json()["status"] == "paused"
+
+    async def advance():
+        pool = connection_pool(worker.worker_database_url.get_secret_value(), 2)
+        async with pool:
+            return await explanation_once(pool, Offline(), worker)
+
+    async def abandon_second_step():
+        pool = connection_pool(worker.worker_database_url.get_secret_value(), 2)
+        async with pool, pool.connection() as conn:
+            return await (await conn.execute("select * from ai_buddy_private.claim_explanation('offline','offline:explanation-1')")).fetchone()
+
+    assert asyncio.run(advance()) is False
+    assert api.put(job_path, headers=auth, json={"action": "resume"}).json()["status"] == "active"
+    assert asyncio.run(advance()) is True
+    first, second = api.get(job_path, headers=auth).raise_for_status().json()["units"]
+    assert first["status"] == "ready" and second["status"] == "queued"
+    abandoned = asyncio.run(abandon_second_step())
+    # Simulate lease expiry without adding a real-time delay to the integration suite.
+    with psycopg.connect(Settings().database_url.get_secret_value()) as conn:
+        owner_id = live.parts[2][0][0]
+        conn.execute("select set_config('ai_buddy.owner_id', %s, true)", (owner_id,))
+        conn.execute("""update ai_buddy_private.explanation_units set lease_until = now() - interval '1 second'
+            where id = %s""", (abandoned["id"],))
+    assert asyncio.run(advance()) is True
+    result = api.get(job_path, headers=auth).raise_for_status().json()["units"]
+    assert result[0] == first
+    assert result[1]["status"] == "ready" and "오프라인" in result[1]["result"]["summary"]
+    cached = api.post(path, headers=auth, json={**settings, "request_id": str(uuid4())}).raise_for_status().json()
+    assert all(unit["status"] == "ready" for unit in cached["units"])
 
 
 def test_notes_revision_replay_user_isolation_and_delete(live):
@@ -152,8 +201,22 @@ def test_quiz_confidentiality_assessment_and_evidence_idempotency(live, worker):
     progress = api.get(base + "/progress", headers=auth).raise_for_status().json()
     assert progress["topics"][0]["graded_questions"] == 4 and progress["topics"][0]["attempts"] == 1
     assert progress["attempts"][0]["id"] == r["id"]
+    assert progress["version"] == 2 and progress["topics"][0]["flagged_questions"] == 1
+    mistakes = api.get(base + "/mistakes", headers=auth).raise_for_status().json()
+    assert mistakes and all(item["attempt_id"] == r["id"] and item["grade"]["maximum_points"] > 0 for item in mistakes)
+    assert api.get(base + "/mistakes", headers=stranger).status_code == 404
     retake = api.post(f"{base}/quizzes/{quiz}/attempts", headers=auth, json={"request_id": str(uuid4())}).json()
     assert retake["id"] != r["id"] and retake["status"] == "in_progress"
+    second = f"{base}/attempts/{retake['id']}"
+    new_revision = retake["revision"]
+    for item in final["questions"]:
+        response = api.put(f"{second}/answers/{item['id']}", headers=auth,
+                           json={"revision": new_revision, "answer": item["accepted"][0]})
+        new_revision = response.raise_for_status().json()["revision"]
+    assert api.post(f"{second}/submit", headers=auth, json={"request_id": str(uuid4()), "revision": new_revision}).json()["score"] == 100
+    repeated = api.get(base + "/progress", headers=auth).raise_for_status().json()["topics"][0]
+    assert repeated["score"] == progress["topics"][0]["score"]
+    assert repeated["repeated_questions"] == len(final["questions"])
     print("learning quiz:", json.dumps({key: job[key] for key in ("elapsed_ms", "input_tokens", "output_tokens")}))
 
 
