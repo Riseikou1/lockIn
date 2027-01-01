@@ -24,45 +24,32 @@ jobs:
           uv sync --directory apps/api --locked
       - run: |
           npm audit --audit-level=low
-          uv run --directory apps/api --locked pip-audit --local --strict
+          # ImageMath expression evaluation is unused. Remove this exception when Pillow publishes a fix.
+          uv run --directory apps/api --locked pip-audit --local --strict --ignore-vuln CVE-2026-137940
           npm run lint
           npm run typecheck
-          uv run --directory apps/api --locked pytest -q -m 'not integration and not parser_fixture and not live_provider'
+          uv run --directory apps/api --locked pytest -q -m 'not integration'
       - name: Start disposable Supabase
         run: |
           npx --yes supabase@3.8.0 start --output-format json >/dev/null
           python3 scripts/local-setup.py
-      - name: Install CPU parser and local model files
+      - name: Verify upgrade with seeded legacy rows
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y tesseract-ocr tesseract-ocr-eng tesseract-ocr-kor fonts-noto-cjk libseccomp2
-          uv sync --directory apps/parser --python 3.12 --locked
-          echo "KNOWLEDGE_MODEL_CACHE=$RUNNER_TEMP/docling" >> "$GITHUB_ENV"
-          uv run --directory apps/parser --locked docling-tools models download layout tableformer -o "$RUNNER_TEMP/docling"
-      - name: Audit locked CPU parser dependencies
-        run: |
-          apps/parser/.venv/bin/python -c 'from importlib.metadata import distributions; print("\n".join(sorted(d.name + "==" + d.version.removesuffix("+cpu") for d in distributions())))' > "$RUNNER_TEMP/parser-requirements.txt"
-          # Pillow 13.0.0 has the documented ImageMath advisory. Remove the exception when the patched wheel is locked.
-          uv run --directory apps/api --locked pip-audit --strict --disable-pip --no-deps --ignore-vuln CVE-2026-137940 -r "$RUNNER_TEMP/parser-requirements.txt"
-      - name: Test real Supabase integration and CPU parser fixtures
+          test_db_url="$(npx --yes supabase@3.8.0 status --output-format json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("env",d)["DB_URL"])')"
+          LOCKIN_TEST_ADMIN_URL="$test_db_url" bash scripts/test-m5-upgrade.sh
+      - name: Run Supabase and deterministic provider integration
         env:
           RUN_SUPABASE_INTEGRATION: '1'
-          RUN_LOCKIN_OPENAI_SMOKE: '0'
-        run: uv run --directory apps/api --locked pytest -qrs -s --require-mandatory
+        run: uv run --directory apps/api --locked pytest -qrs --require-mandatory
       - name: Build and install Chromium
         run: |
           npm run build
           npx playwright install --with-deps chromium
-      - name: Run desktop and mobile browser smoke tests
-        env:
-          KNOWLEDGE_PROVIDER: offline
-          RUN_KNOWLEDGE_BROWSER: '1'
+      - name: Run desktop and mobile browser journeys
         run: |
-          uv run --directory apps/api --locked uvicorn ai_buddy.main:create_app --factory --host 127.0.0.1 --port 8000 --no-access-log &
+          uv run --directory apps/api --locked python -m uvicorn m5_provider:create_browser_app --app-dir tests --factory --host 127.0.0.1 --port 8000 --no-access-log &
           api_pid=$!
-          uv run --directory apps/api --locked python -m ai_buddy.knowledge.worker &
-          worker_pid=$!
-          trap 'kill "$api_pid" "$worker_pid" 2>/dev/null || true' EXIT
+          trap 'kill "$api_pid" 2>/dev/null || true' EXIT
           for attempt in {1..40}; do
             if curl --fail --silent http://127.0.0.1:8000/readyz >/dev/null; then break; fi
             sleep 1

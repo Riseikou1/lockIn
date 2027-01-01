@@ -1,71 +1,66 @@
-# Supabase, OAuth, and deployment checklist
+# Milestone 5 deployment checklist
 
-Use a dedicated LockIn Supabase project and deployment. The product code and CSS artwork are original to this workspace. DM Sans and Instrument Serif ship from Fontsource under the SIL Open Font License. Preserve dependency license notices when redistributing packages. The [shadcn/ui MIT notice](shadcn-license.txt) covers the adapted Button. The lockfiles record third-party dependency versions.
+Run the hosted steps only with owner authorization. The upgrade reuses the existing Vercel project, FastAPI Render web service, and Supabase project.
 
-## Supabase and OAuth
+## Owner checklist
 
-1. Create a Supabase project with Auth, the Data API, and Storage enabled. Apply all versioned migrations in `supabase/migrations` through the Supabase CLI or your approved migration pipeline. Keep `ai_buddy_private` outside exposed Data API schemas. Verify that `course-materials` is private and that its storage limit can accommodate `MAX_UPLOAD_BYTES`.
-2. Connect using a privileged PostgreSQL administration session and run `\password ai_buddy_api` and `\password ai_buddy_worker` in `psql`. Use a generated password kept in your secret store. Give FastAPI only its API role connection URL with `sslmode=require` for a hosted connection. With a Supabase session pooler, use its required `ai_buddy_api.<project-ref>` username. Give the worker only its worker role connection URL. Set the storage key and publishable key separately.
-3. In Supabase Auth URL Configuration, set the **Site URL** to the exact deployed frontend origin. Add the exact `/auth/callback` URL to **Redirect URLs**. Each allowed preview origin needs its own frontend environment settings and redirect entry. Avoid wildcard redirects for production. The app callback always returns to `/workspace` on the configured origin.
-4. In Google Cloud, configure the OAuth consent screen, add the app origin to **Authorized JavaScript origins**, and create a **Web application** OAuth client. Use the Supabase callback as an **Authorized redirect URI**. Enter the client ID and client secret only under the Google provider in Supabase Auth. [Google provider setup](https://supabase.com/docs/guides/auth/social-sign-in/auth-google)
-5. In Kakao Developers, register the web platform and activate Kakao Login. Add the Supabase callback as a **Redirect URI**. Enable the nickname scope and use the REST API Key as the Supabase client ID. Generate a Kakao client secret and set the matching secret in Supabase. For apps without access to Kakao email consent, enable **Allow users without an email** in Supabase; the app supports accounts without an email. [Kakao provider setup](https://supabase.com/docs/guides/auth/social-sign-in/auth-kakao)
-6. For local OAuth, enable the providers in `supabase/config.jsonc` and reference untracked variables with `env(AI_BUDDY_GOOGLE_ID)`, `env(AI_BUDDY_GOOGLE_SECRET)`, `env(AI_BUDDY_KAKAO_ID)`, and `env(AI_BUDDY_KAKAO_SECRET)`. Put those names in `client_id` and `secret` for their respective providers. Set Kakao `email_optional` when using nickname only. Restart the local stack after editing Auth provider settings. Use the local email path when working without provider credentials. [Supabase Auth configuration](https://supabase.com/docs/guides/local-development/cli/config)
+1. Take and verify a Supabase backup. Inventory pending jobs, existing Trash folders, and Storage cleanup rows. Pause the legacy worker and scheduled maintenance entry point before the migration so old code cannot claim work during cutover.
+2. Confirm the Supabase Session pooler URL uses the `ai_buddy_api.<project-ref>` username, the project's actual pooler host, `/postgres`, and `sslmode=require`. The prior M4 report recorded `EAUTHQUERY` when the username was incorrectly configured as `ai_buddy_api.postgres`. Set or rotate the API role's password in a privileged PostgreSQL session with `\password ai_buddy_api` and URL-encode it in the connection URL. [Supabase connection formats](https://supabase.com/docs/guides/database/connecting-to-postgres)
+3. Apply pending files in `supabase/migrations/` in timestamp order through the approved pipeline. Keep `ai_buddy_private` out of the Supabase Data API exposed schemas. Verify `course-materials` is a private bucket and that its configured size limit accommodates the API upload limit. The M5 migrations retain legacy job and cleanup records and disable new logins under the old worker role.
+4. Generate a new encryption key in a trusted shell. Set the printed value as the Render secret `BYOK_ENCRYPTION_KEY` and record it in the owner's secret manager. Keep the same key across deploys.
 
-| Setting                                                 | Local                                       | Hosted pattern                                         |
-| ------------------------------------------------------- | ------------------------------------------- | ------------------------------------------------------ |
-| Google and Kakao registered **provider callback** | `http://127.0.0.1:54321/auth/v1/callback` | `https://<project-ref>.supabase.co/auth/v1/callback` |
-| Supabase **Site URL**                             | `http://127.0.0.1:3000`                   | `https://<web-host>`                                 |
-| Supabase **Redirect URLs**, app PKCE callback     | `http://127.0.0.1:3000/auth/callback`     | `https://<web-host>/auth/callback`                   |
+   ```sh
+   python3 -c 'import base64,secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())'
+   ```
 
-## Application deployment
+5. Deploy the Dockerfile in `apps/api` as the existing Render **web service**. Use `apps/api` as the build context, bind to Render's `PORT`, and configure `/readyz` as the health check. Keep the exact production frontend origin in `ALLOWED_ORIGINS`. [Render Docker](https://render.com/docs/docker), [Render web services](https://render.com/docs/web-services)
+6. Deploy the Vercel frontend with root directory `apps/web`, workspace files outside the root included, and Node 22. Configure the four `NEXT_PUBLIC_` URLs and publishable key settings below before building. [Vercel monorepos](https://vercel.com/docs/monorepos)
+7. In Supabase Auth, verify the Site URL is the exact production frontend origin and the Redirect URLs include its exact `/auth/callback` path. Keep the existing Google provider and custom Kakao OIDC provider `custom:kakao`. Google and Kakao each use the Supabase provider callback URL registered in their developer consoles. Preserve Kakao's `profile_nickname` scope and the project setting for accounts that do not share an email. [Supabase Google](https://supabase.com/docs/guides/auth/social-login/auth-google), [Supabase Kakao](https://supabase.com/docs/guides/auth/social-login/auth-kakao)
+8. Verify `/healthz` and `/readyz` over HTTPS. With dedicated test accounts, exercise Google and Kakao consent and callback, upload and extract a harmless file, save and remove a BYOK credential, verify streamed chat and reload, and confirm permanent Storage deletion. Only perform a live inference smoke test with an explicitly authorized test key.
+9. Run the read-only reconciliation inventory below. Complete approved pending deletions and legacy rechecks. Remove the old Render worker, cron schedule, and parser service from the deployment after the single-service release has passed those checks.
 
-- **FastAPI**. Build the supplied container with `docker build -t ai-buddy-api apps/api`. Supply the server-only variables listed in the root [`.env.example`](../.env.example) through the host secret manager, along with the Supabase URL and public key as `SUPABASE_URL` and `SUPABASE_PUBLIC_KEY`. The container listens on port 8000. Configure external TLS, a load balancer request size at or above `MAX_UPLOAD_BYTES`, and timeouts long enough for uploads and Storage cleanup. Use `/readyz` for readiness and `/healthz` for liveness. Keep `ALLOWED_ORIGINS` limited to the deployed HTTPS web origins. Use a dedicated low-cost API host that accepts large request bodies. The web app sends bytes directly to FastAPI and avoids hosting-provider limits on Next.js route bodies.
-- **Next.js**. Set the Vercel root directory to `apps/web`, include workspace files outside the root, and use Node.js 22 with the checked-in npm lockfile. Set `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_KEY`, `NEXT_PUBLIC_API_URL`, and `NEXT_PUBLIC_SITE_URL` before building. Leave `NEXT_PUBLIC_LOCAL_EMAIL_AUTH` off in hosted environments. Configure Supabase to disable email login or require confirmation according to your production account policy. [Vercel monorepo configuration](https://vercel.com/docs/monorepos)
-- **Release verification**. Verify `/readyz`, private download behavior and cross-account isolation in the target environment. Test each configured OAuth provider through its full consent and callback flow, and confirm cookie restoration and logout. The checked-in tests use local email sign-in. Live providers, hosted gateway behavior, and Vercel deployment have not been verified.
+## Environment variables
 
-## Production readiness and the Render database URL
+| Host | Required | Optional |
+| --- | --- | --- |
+| Vercel | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_KEY`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SITE_URL` | `NEXT_PUBLIC_LOCAL_EMAIL_AUTH` defaults to off and only works on loopback |
+| Render | `SUPABASE_URL`, `SUPABASE_PUBLIC_KEY`, `SUPABASE_STORAGE_KEY`, `DATABASE_URL`, `ALLOWED_ORIGINS`, `BYOK_ENCRYPTION_KEY` | `PORT` supplied by Render, `MAX_UPLOAD_BYTES`, `DOWNLOAD_TTL_SECONDS`, `BYOK_KEY_VERSION`, `BYOK_PREVIOUS_KEYS` |
 
-The hosted API returned HTTP 503 while Supavisor rejected `ai_buddy_api.postgres` with `EAUTHQUERY`. The shared pooler needs exactly one project suffix. Use `ai_buddy_api.<project-ref>` for the API and `ai_buddy_worker.<project-ref>` for the worker. The database name remains `postgres` in the URL path. Use each role's own URL-encoded password and the Session pooler host shown in the Supabase Connect panel. Use `sslmode=require`. [Supabase database connections](https://supabase.com/docs/guides/database/connecting-to-postgres)
+`ALLOWED_ORIGINS` is a JSON array such as `["https://study.example.com"]`. Only the Supabase publishable key belongs in the browser environment. Keep the API role URL, Storage secret, and BYOK encryption key exclusively on the server.
 
-1. Correct the API's Render `DATABASE_URL` and redeploy its current build. On the worker, check `WORKER_DATABASE_URL` uses the corresponding worker role and the same Supabase project. Verify credential injection from the environment without copying secret values into logs.
-2. Confirm `GET /healthz` and `GET /readyz` return 200. Match a 503's `X-Request-ID` to the API's `dependency_error` event. Use its dependency and SQLSTATE to distinguish PostgreSQL, Auth, and Storage failures.
-3. Verify an Authorization-header CORS preflight using the actual Vercel origin. Check that the Vercel environment points at the same Supabase project and FastAPI origin. Sign in with a dedicated account and test a private upload, worker processing, a tutor turn, learning generation, and a reload.
-4. Apply pending additive migrations before deploying the M4 API and worker. Validate the worker with `python -m ai_buddy.knowledge.worker --check`. Confirm the API and worker share the same configured AI provider and chat model. [Update Render service environment](https://render.com/docs/configure-environment-variables)
+Remove obsolete environment variables at the authorized cutover:
 
-## Storage reconciliation
+- `WORKER_DATABASE_URL`, `WORKER_STORAGE_KEY`
+- `KNOWLEDGE_PARSER_PYTHON`, `KNOWLEDGE_PARSER_SCRIPT`, `KNOWLEDGE_SCRATCH_DIR`, `KNOWLEDGE_MODEL_CACHE`, `KNOWLEDGE_OCR_LANGUAGES`, `KNOWLEDGE_CPU_THREADS`, `KNOWLEDGE_PARSER_MEMORY_MIB`, `KNOWLEDGE_PARSE_TIMEOUT`, `KNOWLEDGE_MAX_PAGES`, `KNOWLEDGE_CHUNK_TOKENS`, `KNOWLEDGE_CHUNK_OVERLAP`, and `TESSDATA_PREFIX`
+- `KNOWLEDGE_PROVIDER`, `KNOWLEDGE_PARSE_ONLY`, `OPENAI_API_KEY`, `KNOWLEDGE_CHAT_MODEL`, `KNOWLEDGE_EMBEDDING_MODEL`, `KNOWLEDGE_TOP_K`, `KNOWLEDGE_CONTEXT_BYTES`, `KNOWLEDGE_TURNS_PER_HOUR`
+- The `python -m ai_buddy.maintenance` Render cron command, the worker start command, and their service-specific caches and environment groups after cutover verification
 
-The background worker processes interrupted deletions and delayed rechecks in a loop independent of parsing. The database retains each address until Storage acknowledges an idempotent removal. Worker loss releases the claim transaction and a new process can resume it. A Storage error gets exponential retry delay capped at one hour.
+### Future encryption rotation
 
-Retire the existing Render maintenance schedule after the new worker has processed an interrupted deletion and a due late-write record in the target environment. Preserve the `ai_buddy_private.storage_cleanup` table and outstanding rows. The old `python -m ai_buddy.maintenance` entry point remains available during cutover and obtains the same row locks for delayed rechecks.
+Deploy the new key in `BYOK_ENCRYPTION_KEY` with an incremented `BYOK_KEY_VERSION`. Retain each previous secret in the server-only JSON `BYOK_PREVIOUS_KEYS`, keyed by its version such as `{"1":"<old-key>"}`. Old connections remain readable. A replaced connection is saved with the active version. An administrator can count surviving versions using `select key_version, count(*) from ai_buddy_private.ai_credentials group by key_version;`. Retire previous secrets only after no active rows need them and after accounting for your restore policy.
 
-## Knowledge Engine
+## One-time reconciliation
 
-1. Run FastAPI on the existing API image. Start the worker separately from the repository root with `uv run --directory apps/api --locked python -m ai_buddy.knowledge.worker`. The worker host needs the locked Linux x86-64 Python 3.12 environment next to the API checkout, or absolute `KNOWLEDGE_PARSER_PYTHON` and `KNOWLEDGE_PARSER_SCRIPT` paths. Use a dedicated OS user, a private temporary volume with a filesystem quota, memory and CPU limits, and one worker per CPU slot. A custom `KNOWLEDGE_SCRATCH_DIR` must be owned by the worker and have mode `0700`. Startup removes a bounded batch of abandoned job directories older than one hour. Start with about 2 GiB for installed packages and model storage and 4 GiB available for parsing.
-2. Set `WORKER_DATABASE_URL` using the `ai_buddy_worker` role and TLS for hosted PostgreSQL. Supply the server-only `WORKER_STORAGE_KEY` or the existing Storage secret for that process. Keep the worker and API database credentials separate. The worker streams the exact key returned by the lease-verified database lookup then checks length and SHA-256. Keep the worker private and limit outbound access to PostgreSQL, Supabase Storage, and the selected provider. The parser denies network syscalls with libseccomp2, including for Tesseract child processes. Mount its models read-only.
-3. Install libseccomp2, Tesseract, and the `eng` and `kor` traineddata packages. Confirm both with `tesseract --list-langs`. Set `TESSDATA_PREFIX` for a custom traineddata location. Prefetch the Docling models using the README command, keep a release snapshot, and set `KNOWLEDGE_MODEL_CACHE`. Preserve license notices for the packages and fetched model artifacts. Docling is MIT, the Heron layout is Apache-2.0, the TableFormer v2.3.0 model snapshot declares CDLA-Permissive-2.0, PyTorch is BSD-style, and Tesseract and its language data are Apache-2.0. [Docling](https://github.com/docling-project/docling) [Heron](https://huggingface.co/docling-project/docling-layout-heron) [TableFormer](https://huggingface.co/docling-project/docling-models/tree/v2.3.0) [Tesseract traineddata](https://github.com/tesseract-ocr/tessdata)
-4. Set `KNOWLEDGE_PROVIDER=disabled` for local text preview and lexical search, `offline` for deterministic demos, or `openai` with a server-only key and matching API and worker embedding configuration. Per-course consent is required before the worker or tutor sends data to OpenAI. `KNOWLEDGE_PARSE_ONLY=true` keeps new worker extraction local. Changing provider, embedding model, or parser options requires explicit reprocessing. Coordinate worker and API releases when advancing job processing versions.
-5. Defaults are 60 PDF pages or slides, a 120-second parser wall timeout, one CPU thread, 4 GiB of virtual address space, 20 megapixels for standalone OCR, and up to 16 embedded pictures per job. Limits also cover 250 MiB of declared archive expansion, 400,000 extracted characters, and 320 chunks. OpenAI indexing reserves up to 1.5 million UTF-8 input bytes per account each UTC day including possible batch retries, and up to 20 indexing attempts. Tutor defaults include 12 turns per account per hour, a 12,000-byte context envelope, and up to 900 output tokens.
-6. Run `python -m ai_buddy.knowledge.worker --backfill 100` from the worker environment to enqueue at most 100 active, verified originals without existing jobs. Repeat until zero are queued. Backfill can incur model use in opted-in courses. Monitor recurring failures and temporary disk use. Reprocess files whose existing revisions lack original page counts if full coverage reporting is required.
-7. For an authorized OpenAI credential, set `RUN_LOCKIN_OPENAI_SMOKE=1` and run `pytest -q tests/test_knowledge.py -k live_openai_synthetic_smoke` in the API environment. It sends synthetic text for one embedding and three chat completions (initial answer, follow-up, and abstention). Standard tests and CI use deterministic providers.
+Use a trusted operator machine with the normal API runtime variables and a separately supplied privileged `LOCKIN_RECONCILE_DATABASE_URL`. The variable is required only for this command. Verify which database it points to before proceeding.
 
-### Extraction limits
-
-Selective PDF OCR supplements native text and uses Tesseract's English and Korean language data. Standalone images use OCR. Supported Office and PDF pictures retain references and can contribute recognized text. Handwriting, rotated or low-contrast scans, charts, diagrams, Office shapes, and complex PDF equations or tables can be incomplete. Known omissions appear as warnings or failures. Picture descriptions and PDF formula enrichment are disabled. The preview provides block-level references and access to the original attachment.
-
-The parser dependency audit reports Pillow 13.0.0 under CVE-2026-137940. The advisory covers ImageMath operations, which the parser does not use. No patched Pillow wheel was published on PyPI at verification. The parser audit job records an exception for this advisory and fails on other findings. [Pillow advisory](https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9)
-
-## CPU worker deployment
-
-Apply the stabilization migration before starting the new API and worker. Stop old workers before the replacement begins claiming jobs so publication uses the consent revision check. Build the worker from the repository root. The container uses a separate locked Python 3.12 CPU parser and Python 3.13 worker runtime. Supply a worker-only environment file with `SUPABASE_URL`, `WORKER_DATABASE_URL`, and `WORKER_STORAGE_KEY`. Include the provider and optional OpenAI key only for a worker that sends external requests.
-
-```bash
-docker build --platform linux/amd64 -f apps/parser/Dockerfile -t lockin-worker .
-docker run -d --name lockin-worker --restart unless-stopped --stop-timeout 30 \
-  --cpus 2 --memory 4g --env-file /run/secrets/lockin-worker.env \
-  --mount type=bind,src=/absolute/path/to/docling-models,dst=/models,readonly \
-  --tmpfs /tmp:rw,nosuid,nodev,size=512m,mode=1777 lockin-worker
+```sh
+uv run --directory apps/api --locked python -m ai_buddy.reconcile_m5
 ```
 
-Keep this worker private without published ports. The worker health check runs `python -m ai_buddy.knowledge.worker --check` and verifies the database grants, primary server status, parser paths, and scratch configuration. The API readiness probe verifies the new migration before reporting ready. Monitor task phase, retry codes, and queue age with database access appropriate to operations. After SIGTERM, the worker cancels active work and cleans its scratch. An interrupted job can be reclaimed after its lease expires. A killed process can leave scratch for the bounded startup sweep. A published preview can be retried automatically after a transient provider failure and an in-flight response cannot publish vectors after its consent revision changes.
+The default invocation prints counts and performs no mutations. It reports interrupted uploads/deletions, processing phases, legacy cleanup notices, and existing Trash folders. Users can retry an interrupted upload with the same file or permanently delete the pending entry. Users can resume document processing from the library and incomplete explanation batches from the document view. Saved outputs and previous revisions stay intact through the migration.
 
-Use the same `npm run build` command for Vercel and CI. It selects Next.js’s Webpack build since Turbopack’s compilation port was blocked on the verification host. Confirm hosted OAuth, TLS, secret injection, parser cache, container startup, and one end-to-end upload before releasing. [Next.js build options](https://nextjs.org/docs/app/api-reference/cli/next#next-build-options)
+When the owner approves reconciliation, run bounded passes and repeat the read-only inventory:
+
+```sh
+uv run --directory apps/api --locked python -m ai_buddy.reconcile_m5 --apply
+```
+
+The command resumes already committed deletions and removes due late-write objects only if their validated addresses have no corresponding material. Future-dated rechecks stay recorded until eligible. Failed Storage calls leave their records available for another explicitly invoked pass. For a larger pending folder, each pass deletes a bounded portion.
+
+Existing Trash stays hidden and preserved. Permanently purge it only after separate owner authorization and confirmation of the affected files:
+
+```sh
+uv run --directory apps/api --locked python -m ai_buddy.reconcile_m5 --apply --purge-legacy-trash
+```
+
+The file deletion workflow cannot remove copies retained by an AI provider, previously downloaded copies, or Supabase-managed backups. Historic signed URLs issued before deletion may remain usable until they expire or the original object is successfully removed. The current frontend uses authenticated content requests for viewing and download.

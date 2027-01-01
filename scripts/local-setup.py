@@ -1,5 +1,6 @@
 """Configure the root .env for an already running, disposable Supabase CLI stack."""
 import argparse
+import base64
 import json
 import os
 from pathlib import Path
@@ -44,16 +45,20 @@ def main() -> None:
             or not public_key or not storage_key or not db.port):
         parser.error("the CLI did not report local API, database, and Auth keys")
 
+    existing = {}
+    if env_path.exists():
+        for line in env_path.read_text(encoding="utf-8").splitlines():
+            name, marker, value = line.partition("=")
+            if marker and name in {"BYOK_ENCRYPTION_KEY", "BYOK_KEY_VERSION", "BYOK_PREVIOUS_KEYS"}:
+                existing[name] = value
+
     password = secrets.token_urlsafe(32)
-    worker_password = secrets.token_urlsafe(32)
     applied = subprocess.run(["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", db_url], cwd=ROOT, text=True,
-                             input=(f"alter role ai_buddy_api with login password '{password}';\n"
-                                    f"alter role ai_buddy_worker with login password '{worker_password}';\n"),
+                             input=f"alter role ai_buddy_api with login password '{password}';\n",
                              capture_output=True)
     if applied.returncode:
-        parser.error("could not configure API and worker roles; check psql and apply the repository migrations")
+        parser.error("could not configure the API database role; check psql and apply the repository migrations")
     database = urlunsplit((db.scheme, f"ai_buddy_api:{password}@{db.hostname}:{db.port}", db.path, db.query, ""))
-    worker_db = urlunsplit((db.scheme, f"ai_buddy_worker:{worker_password}@{db.hostname}:{db.port}", db.path, db.query, ""))
     origin = "http://127.0.0.1:3000"
     environment = {
         "NEXT_PUBLIC_SUPABASE_URL": supabase,
@@ -63,11 +68,11 @@ def main() -> None:
         "NEXT_PUBLIC_LOCAL_EMAIL_AUTH": "true",
         "SUPABASE_STORAGE_KEY": storage_key,
         "DATABASE_URL": database,
-        "WORKER_DATABASE_URL": worker_db,
-        "KNOWLEDGE_PROVIDER": "disabled",
+        "BYOK_ENCRYPTION_KEY": base64.urlsafe_b64encode(secrets.token_bytes(32)).decode(),
         "ALLOWED_ORIGINS": json.dumps([origin]),
         "MAX_UPLOAD_BYTES": "26214400",
     }
+    environment.update({name: value for name, value in existing.items() if value})
     flags = os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | (os.O_TRUNC if args.refresh else os.O_EXCL)
     with os.fdopen(os.open(env_path, flags, 0o600), "w") as output:
         os.fchmod(output.fileno(), 0o600)

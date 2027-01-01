@@ -59,3 +59,5 @@ Kookmin University — My AI Study Buddy (AI Solution Track)
 Submission deadline: January 22, 2027.
 
 Official notice: https://www.kookmin.ac.kr/user/kmuNews/notice/5/12781/view.do?currentPageNo=1
+
+- [Milestone 5 implementation report](milestones/M05-report.md)
