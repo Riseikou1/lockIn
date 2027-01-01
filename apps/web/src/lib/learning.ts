@@ -1,3 +1,5 @@
+import { serviceError } from './api-errors';
+
 import type { JSONContent } from '@tiptap/react';
 import type { Locator } from './knowledge';
 
@@ -138,6 +140,26 @@ export const jobsLabels: Record<Job['kind'], string> = {
   notes: 'Study notes', quiz: 'Quiz', cards: 'Flashcards', topics: 'Topic extraction', grade: 'Short-answer grading',
 };
 
+type Translate = (english: string, korean: string) => string;
+
+export function questionLabel(kind: QuestionKind, t: Translate) {
+  return t(questionLabels[kind], {
+    choice: '객관식', boolean: '참·거짓', short: '단답형', blank: '빈칸 채우기',
+  }[kind]);
+}
+
+export function jobLabel(kind: Job['kind'], t: Translate) {
+  return t(jobsLabels[kind], {
+    notes: '학습 노트', quiz: '퀴즈', cards: '플래시카드', topics: '주제 추출', grade: '서술형 채점',
+  }[kind]);
+}
+
+export function recallLabel(rating: Rating, t: Translate) {
+  return t({ again: 'Again', hard: 'Hard', good: 'Good', easy: 'Easy' }[rating], {
+    again: '다시', hard: '어려움', good: '보통', easy: '쉬움',
+  }[rating]);
+}
+
 const problems: Record<string, string> = {
   insufficient_learning_evidence: 'There is too little supporting text for this request. Select additional materials or reduce the question count.',
   invalid_learning_citation: 'The generated output contained an unverifiable citation.',
@@ -149,11 +171,12 @@ const problems: Record<string, string> = {
   provider_timeout: 'The AI provider timed out. Try again.',
   provider_invalid_output: 'The AI provider returned invalid structured data.',
   provider_unavailable: 'The AI provider is temporarily unavailable. Try again.',
-  external_consent_required: 'External AI consent is required in AI Tutor.',
+  external_consent_required: 'Approve sharing these materials with your selected AI provider.',
   external_consent_changed: 'External AI consent changed while the request was running.',
   grading_input_limit: 'Shorten the written responses and try submitting again.',
 };
 
 export function jobProblem(code?: string) {
+  if (typeof document !== 'undefined' && document.documentElement.lang === 'ko') return serviceError(code);
   return (code && problems[code]) || 'The request could not finish. Try again.';
 }

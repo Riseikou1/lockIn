@@ -3,9 +3,11 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useDeferredValue, useRef, useState, type FormEvent } from 'react';
-import { ArrowRight, ChevronRight, CloudUpload, FileText, Folder, FolderPlus, Search, Trash2 } from 'lucide-react';
+import { ArrowRight, ChevronRight, CloudUpload, FileText, Folder, FolderPlus, Search, MessageSquare } from 'lucide-react';
 import { api, errorText, formatSize, uploadFile, type Course, type Limits, type Material } from '@/lib/api';
 import { useLocale } from '@/lib/locale';
+import type { Thread } from '@/lib/chat';
+import { PendingDeletions } from './folder-deletion';
 import { useResource } from '@/lib/use-resource';
 import { Dialog } from './dialog';
 import { EmptyState, ErrorState, Skeleton } from './states';
@@ -200,6 +202,7 @@ export function WorkspaceLibrary({ home = false }: { home?: boolean }) {
   const query = useDeferredValue(search.trim());
   const input = useRef<HTMLInputElement>(null);
   const folders = useResource<Course[]>('/folders');
+  const conversations = useResource<Thread[]>(home ? '/chat' : null);
   const files = useResource<Material[]>(home ? '/library/files?recent=true' : `/library/files?${new URLSearchParams({ q: query, offset: String(offset) })}`);
   const limits = useResource<Limits>('/limits');
   const ordered = folders.data?.filter((folder) => query ? folder.title.toLowerCase().includes(query.toLowerCase()) :
@@ -213,7 +216,10 @@ export function WorkspaceLibrary({ home = false }: { home?: boolean }) {
   return <>
     <div className="page-title document-home-title">
       <div><h1>{home ? t('Study workspace', '학습 공간') : t('My Library', '내 자료실')}</h1></div>
-      <Button onClick={() => setCreating(true)} disabled={!folders.data}><FolderPlus size={17} aria-hidden /> {t('Create folder', '폴더 만들기')}</Button>
+      <div className="page-actions">
+        {home && <Button variant="secondary" asChild><Link href="/workspace/chat"><MessageSquare size={17} aria-hidden /> {t('Start AI chat', 'AI 채팅 시작')}</Link></Button>}
+        <Button onClick={() => setCreating(true)} disabled={!folders.data}><FolderPlus size={17} aria-hidden /> {t('Create folder', '폴더 만들기')}</Button>
+      </div>
     </div>
     {home && <section className={dragging ? 'upload-zone home-dropzone dragging' : 'upload-zone home-dropzone'}
       onDragOver={(event) => { event.preventDefault(); setDragging(true); }}
@@ -264,6 +270,13 @@ export function WorkspaceLibrary({ home = false }: { home?: boolean }) {
         </ResourceState>
       </section>
     </div>
+    {!home && <PendingDeletions changed={() => { folders.refresh(); files.refresh(); }} />}
+    {home && !!conversations.data?.length && <section className="home-activity">
+      <div className="section-title"><h2>{t('Recent conversations', '최근 대화')}</h2></div>
+      <ul className="workspace-list">{conversations.data.slice(0, 4).map((item) => <li key={item.id}>
+        <Link href={`/workspace/chat?thread=${item.id}`}><span className="file-icon"><MessageSquare size={17} aria-hidden /></span>
+          <strong>{item.title}</strong><ChevronRight size={17} aria-hidden /></Link></li>)}</ul>
+    </section>}
     {home && <section className="home-activity"><div className="section-title"><h2>{t('Continue studying', '이어서 학습하기')}</h2></div><StudyActivity /></section>}
     {creating && <FolderDialog folders={folders.data ?? []} onClose={() => setCreating(false)}
       onSaved={(folder) => { setCreating(false); router.push(folderHref(folder.id)); }} />}
@@ -279,27 +292,4 @@ export function FolderList({ folders, all }: { folders: Course[]; all: Course[] 
       <ChevronRight size={17} aria-hidden />
     </Link>
   </li>)}</ul>;
-}
-
-export function TrashWorkspace() {
-  const { t } = useLocale();
-  const folders = useResource<Course[]>('/folders?trash=true');
-  const [status, setStatus] = useState<{ pending?: string; error?: string }>({});
-  async function restore(id: string) {
-    setStatus({ pending: id });
-    try { await api(`/folders/${id}/restore`, { method: 'POST' }); folders.refresh(); setStatus({}); }
-    catch (cause) { setStatus({ error: errorText(cause) }); }
-  }
-  return <>
-    <div className="page-title"><h1>{t('Trash', '휴지통')}</h1></div>
-    {status.error && <ErrorState message={status.error} />}
-    <ResourceState resource={folders}>
-      {folders.data?.length === 0 && <EmptyState icon={Trash2} title={t('Trash is empty', '휴지통이 비어 있습니다')}
-        description={t('Folders you move to Trash can be restored here.', '휴지통으로 이동한 폴더를 여기서 복원할 수 있습니다.')} />}
-      {!!folders.data?.length && <ul className="workspace-list">{folders.data.map((folder) => <li key={folder.id}>
-        <div className="workspace-list-row"><span className="file-icon"><Folder size={19} aria-hidden /></span><strong>{folder.title}</strong>
-          <Button variant="secondary" size="small" disabled={!!status.pending} onClick={() => void restore(folder.id)}>{t('Restore', '복원')}</Button></div>
-      </li>)}</ul>}
-    </ResourceState>
-  </>;
 }

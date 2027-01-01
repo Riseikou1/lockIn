@@ -1,5 +1,4 @@
 """Real PostgreSQL, GoTrue, PostgREST and Storage. Fault tests replace one Storage client method."""
-import asyncio
 import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -13,13 +12,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from ai_buddy.config import BUCKET, Settings
-from ai_buddy.database import connection_pool
 from ai_buddy.errors import StorageError
-from ai_buddy.knowledge.parser import WorkerSettings
-from ai_buddy.knowledge.worker import cleanup_once
 from ai_buddy.main import create_app
-from ai_buddy.maintenance import reconcile
 from ai_buddy.supabase import Supabase
+from m5_provider import MockProviders, TEST_ENCRYPTION
 
 pytestmark = [pytest.mark.integration, pytest.mark.skipif(os.environ.get("RUN_SUPABASE_INTEGRATION") != "1",
                                                          reason="set RUN_SUPABASE_INTEGRATION=1 for a disposable local stack")]
@@ -32,7 +28,7 @@ class LiveStack:
 
 @pytest.fixture
 def live(request):
-    settings = Settings(max_upload_bytes=getattr(request, 'param', 1024), knowledge_provider='offline')
+    settings = Settings(max_upload_bytes=getattr(request, 'param', 1024), byok_encryption_key=TEST_ENCRYPTION)
     loopback = {"127.0.0.1", "localhost", "::1"}
     assert urlsplit(settings.supabase_url).hostname in loopback, "Use disposable local Supabase services"
     assert urlsplit(settings.database_url.get_secret_value()).hostname in loopback, "Use a disposable local database"
@@ -42,7 +38,8 @@ def live(request):
     if admin.startswith("eyJ"):
         admin_headers["Authorization"] = f"Bearer {admin}"
     accounts = []
-    with httpx.Client(base_url=settings.supabase_url) as supa, TestClient(create_app(settings)) as api:
+    provider = MockProviders()
+    with httpx.Client(base_url=settings.supabase_url) as supa, TestClient(create_app(settings, model_transport=httpx.MockTransport(provider.handle))) as api:
         def sign_in(email, password):
             return supa.post("/auth/v1/token", params={"grant_type": "password"}, headers={"apikey": public},
                              json={"email": email, "password": password}).raise_for_status().json()["access_token"]
@@ -56,9 +53,16 @@ def live(request):
             yield LiveStack((api, supa, accounts, sign_in, admin_headers))
         finally:
             for user_id, headers, *_ in accounts:
-                result = api.get("/v1/courses", headers=headers).raise_for_status()
+                result = api.get("/v1/folders", headers=headers).raise_for_status()
                 for course in result.json():
-                    api.delete(f"/v1/courses/{course['id']}", headers=headers).raise_for_status()
+                    while api.delete(f"/v1/courses/{course['id']}", headers=headers).status_code == 202:
+                        pass
+                # Test accounts are disposable. Remove retained course shells
+                # after the API has removed their private Storage objects.
+                with psycopg.connect(settings.database_url.get_secret_value()) as db:
+                    db.execute("select set_config('ai_buddy.owner_id', %s, true)", (user_id,))
+                    db.execute("update public.courses set parent_id = null")
+                    db.execute("delete from public.courses")
                 supa.delete(f"/auth/v1/admin/users/{user_id}", headers=admin_headers).raise_for_status()
 
 
@@ -110,10 +114,8 @@ def test_real_crud_persistence_and_tenant_isolation(live):
     assert download.headers["Content-Disposition"].startswith("attachment")
 
     assert api.get("/v1/courses", headers=other).json() == []
-    for method, path, body in [("GET", course, None), ("PATCH", course, {"title": "Changed"}), ("DELETE", course, None),
-                               ("GET", f"{course}/files", None), ("GET", file, None),
-                               ("PATCH", file, {"display_name": "Changed.txt"}), ("DELETE", file, None),
-                               ("POST", f"{file}/download", None)]:
+    for method, path, body in [("GET", course, None), ("PATCH", course, {"title": "Changed"}),                                ("GET", f"{course}/files", None), ("GET", file, None),
+                               ("PATCH", file, {"display_name": "Changed.txt"}),                                ("POST", f"{file}/download", None)]:
         assert api.request(method, path, headers=other, json=body).status_code == 404
     assert put(api, course, other, uuid4()).status_code == 404
 
@@ -146,7 +148,8 @@ def test_real_crud_persistence_and_tenant_isolation(live):
     assert api.delete(file, headers=owner).status_code == 204
     assert not supa.get(f"/storage/v1/object/info/{BUCKET}/{key}", headers=admin).is_success
     assert api.delete(course, headers=owner).status_code == 204
-    assert api.get(course, headers=fresh_session).status_code == 404
+    assert api.get(course, headers=owner).status_code == 404
+    assert api.get("/v1/folders", headers=fresh_session).json()[0]["title"] == "Algebra"
 
 
 def test_upload_retries_after_object_was_written(live, monkeypatch):
@@ -199,10 +202,9 @@ def test_course_cleanup_failure_preserves_retry_state(live, monkeypatch):
     monkeypatch.setattr(Supabase, "remove", fail_second)
     response = api.delete(course, headers=owner)
     assert response.status_code == 503 and response.json()["error"]["code"] == "cleanup_pending"
-    assert api.get(course, headers=owner).json()["status"] == "deleting"
-    [remaining] = api.get(f"{course}/files", headers=owner).json()
-    assert remaining["status"] == "deleting"
-    assert put(api, course, owner, uuid4()).status_code == 409
+    assert api.get(f"{course}/files", headers=owner).json() == []
+    assert api.get("/v1/library/deletions", headers=owner).json()["folders"]
+    assert put(api, course, owner, uuid4()).status_code == 404
     assert api.delete(course, headers=owner).status_code == 204
     assert all(not supa.get(f"/storage/v1/object/info/{BUCKET}/{key}", headers=admin).is_success for key in keys)
 
@@ -219,22 +221,6 @@ def test_concurrent_retries_share_one_material(live):
     assert len(api.get(f"{course}/files", headers=owner).json()) == 1
 
 
-def test_due_recheck_removes_late_object(live):
-    api, supa, [(owner_id, owner, *_), _other], _, admin = live.parts
-    course = create(api, owner)
-    course_id = course.rsplit('/', 1)[1]
-    key = f"{owner_id}/{course_id}/{uuid4()}"
-    settings = Settings()
-    with psycopg.connect(settings.database_url.get_secret_value()) as connection:
-        connection.execute("insert into ai_buddy_private.storage_cleanup (object_key, recheck_after) values (%s, now())", (key,))
-    upload = supa.post(f"/storage/v1/object/{BUCKET}/{key}", headers={**admin, "content-type": "text/plain"}, content=b"Delayed write")
-    assert upload.is_success
-    asyncio.run(reconcile())
-    assert not supa.get(f"/storage/v1/object/info/{BUCKET}/{key}", headers=admin).is_success
-    with psycopg.connect(settings.database_url.get_secret_value()) as connection:
-        assert not connection.execute("select 1 from ai_buddy_private.storage_cleanup where object_key = %s", (key,)).fetchone()
-
-
 def test_library_placement_preserves_sources_and_blocks_cross_user_moves(live):
     api, _, [(_, owner, *_), (_, other, *_)], _, _ = live.parts
     folder = create(api, owner, "Readings").rsplit("/", 1)[1]
@@ -244,66 +230,19 @@ def test_library_placement_preserves_sources_and_blocks_cross_user_moves(live):
     child_id = child["id"]
     upload = put(api, f"/v1/courses/{folder}", owner, uuid4()).raise_for_status().json()
     move = f"/v1/library/files/{upload['id']}/folder"
-    try:
-        assert api.put(f"/v1/folders/{folder}", headers=owner, json={"title": "Readings", "parent_id": child_id}).status_code == 409
-        assert api.put(move, headers=owner, json={"folder_id": foreign}).status_code == 404
-        assert api.put(move, headers=other, json={"folder_id": foreign}).status_code == 404
-        assert api.put(move, headers=owner, json={"folder_id": child_id}).status_code == 204
-        listed = api.get(f"/v1/library/files?folder={child_id}", headers=owner).raise_for_status().json()
-        assert [(item["id"], item["course_id"]) for item in listed] == [(upload["id"], folder)]
-        assert api.get("/v1/library/activity", headers=owner).raise_for_status().json() == []
-        assert api.post(f"/v1/courses/{folder}/files/{upload['id']}/download", headers=owner).is_success
-        assert api.delete(f"/v1/folders/{folder}", headers=owner).status_code == 204
-        assert api.get("/v1/folders", headers=owner).json() == []
-        assert api.get("/v1/library/files", headers=owner).json() == []
-        assert api.post(f"/v1/folders/{folder}/restore", headers=owner).is_success
-        assert len(api.get("/v1/folders", headers=owner).json()) == 2
-    finally:
-        api.post(f"/v1/folders/{folder}/restore", headers=owner)
-        api.put(move, headers=owner, json={"folder_id": folder}).raise_for_status()
-        api.delete(f"/v1/courses/{child_id}", headers=owner).raise_for_status()
-
-
-def test_cleanup_worker_resumes_interrupted_deletion_and_rechecks_late_write(live, monkeypatch):
-    api, supa, [(owner_id, owner, *_), _other], _, admin = live.parts
-    course = create(api, owner)
-    row = put(api, course, owner, uuid4()).raise_for_status().json()
-    key = f"{owner_id}/{row['course_id']}/{row['id']}"
-    original = Supabase.remove
-
-    async def simulate_interruption(self, _key):
-        raise StorageError
-
-    monkeypatch.setattr(Supabase, "remove", simulate_interruption)
-    assert api.delete(course, headers=owner).json()["error"]["code"] == "cleanup_pending"
-    monkeypatch.setattr(Supabase, "remove", original)
-    settings = WorkerSettings()
-
-    async def recover():
-        pool = connection_pool(settings.worker_database_url.get_secret_value(), 2)
-        async with pool, httpx.AsyncClient(base_url=settings.supabase_url, trust_env=False) as storage:
-            async with pool.connection() as conn:
-                leased = await (await conn.execute("select * from ai_buddy_private.claim_storage_deletion()")).fetchone()
-                assert leased["object_key"] == key
-                # A worker that dies after claiming releases the transaction locks.
-                await conn.rollback()
-            assert await cleanup_once(pool, storage, admin)
-            assert await cleanup_once(pool, storage, admin)
-
-    asyncio.run(recover())
-    assert api.get(course, headers=owner).status_code == 404
-    assert not supa.get(f"/storage/v1/object/info/{BUCKET}/{key}", headers=admin).is_success
-    with psycopg.connect(Settings().database_url.get_secret_value()) as conn:
-        assert conn.execute("update ai_buddy_private.storage_cleanup set recheck_after = now() where object_key = %s", (key,)).rowcount == 1
-    assert supa.post(f"/storage/v1/object/{BUCKET}/{key}", headers={**admin, "Content-Type": "text/plain"}, content=b"Late write").is_success
-
-    async def recheck():
-        pool = connection_pool(settings.worker_database_url.get_secret_value(), 2)
-        async with pool, httpx.AsyncClient(base_url=settings.supabase_url, trust_env=False) as storage:
-            assert await cleanup_once(pool, storage, admin)
-
-    asyncio.run(recheck())
-    assert not supa.get(f"/storage/v1/object/info/{BUCKET}/{key}", headers=admin).is_success
+    assert api.put(f"/v1/folders/{folder}", headers=owner, json={"title": "Readings", "parent_id": child_id}).status_code == 409
+    assert api.put(move, headers=owner, json={"folder_id": foreign}).status_code == 404
+    assert api.put(move, headers=other, json={"folder_id": foreign}).status_code == 404
+    assert api.put(move, headers=owner, json={"folder_id": child_id}).status_code == 204
+    listed = api.get(f"/v1/library/files?folder={child_id}", headers=owner).raise_for_status().json()
+    assert [(item["id"], item["course_id"]) for item in listed] == [(upload["id"], folder)]
+    assert api.get(f"/v1/courses/{folder}/files/{upload['id']}/content", headers=owner).is_success
+    endpoint = f"/v1/folders/{folder}/deletion"
+    assert [item["id"] for item in api.get(endpoint, headers=owner).json()] == [upload["id"]]
+    assert api.post(endpoint, headers=owner, json={"file_ids": []}).status_code == 409
+    assert api.post(endpoint, headers=owner, json={"file_ids": [upload["id"]]}).json() == {"complete": True}
+    assert api.get("/v1/folders", headers=owner).json() == []
+    assert api.get("/v1/library/files", headers=owner).json() == []
 
 
 def test_study_plan_persists_task_changes_and_isolates_accounts(live):

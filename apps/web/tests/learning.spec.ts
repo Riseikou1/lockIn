@@ -33,7 +33,12 @@ test('student completes the course learning loop and recovers notebook edits', a
     headers: admin, data: { email, password, email_confirm: true },
   });
   expect(response.ok()).toBeTruthy();
-  const { id: userId } = await response.json();
+  const authToken = await request.post(`${url}/auth/v1/token?grant_type=password`, { headers: { apikey: publicKey }, data: { email, password } });
+  expect(authToken.ok()).toBeTruthy();
+  const auth = { Authorization: `Bearer ${(await authToken.json()).access_token}` };
+  expect((await request.put(`${api}/v1/ai/connections/openai`, { headers: auth,
+    data: { model: 'gpt-6.1-terra', key: 'synthetic-browser-key-1234' },
+  })).ok()).toBeTruthy();
   const sections = page.getByRole('navigation', { name: 'Course workspace' });
   const activity = page.getByRole('region', { name: 'Learning jobs' });
   try {
@@ -48,9 +53,11 @@ test('student completes the course learning loop and recovers notebook edits', a
     await expect(page.getByRole('heading', { name: 'Ecology seminar' })).toBeVisible();
     await page.getByTestId('material-picker').setInputFiles({ name: 'Ecology.txt', mimeType: 'text/plain', buffer: Buffer.from(studyText) });
     const material = page.getByRole('listitem').filter({ hasText: 'Ecology.txt' });
+    await material.getByRole('button', { name: 'Process file' }).click();
     await expect(material.getByText('Ready', { exact: true })).toBeVisible({ timeout: 25_000 });
     await material.getByText('Study actions').click();
     await material.getByRole('button', { name: 'Generate notes' }).click();
+    await page.getByRole('checkbox', { name: /Share study material with the selected AI provider/ }).check();
     await page.getByRole('dialog').getByRole('button', { name: 'Generate notes' }).click();
     await activity.getByRole('button', { name: 'Open draft' }).click();
     const draft = page.getByRole('dialog');
@@ -113,6 +120,7 @@ test('student completes the course learning loop and recovers notebook edits', a
     await page.getByRole('button', { name: 'Save topic' }).click();
     await expect(page.getByText('No assessment evidence')).toBeVisible();
     await page.getByRole('button', { name: 'Practice topic' }).click();
+    await page.getByRole('checkbox', { name: /Share study material with the selected AI provider/ }).check();
     await page.getByRole('dialog').getByRole('button', { name: 'Generate quiz' }).click();
     await activity.getByRole('button', { name: 'Open quiz' }).click();
     await expect(page.getByText(/Question 1 of 5/)).toBeVisible();
@@ -137,6 +145,7 @@ test('student completes the course learning loop and recovers notebook edits', a
     await sections.getByRole('button', { name: 'Progress' }).click();
     await page.getByText('Evidence and topic details').click();
     await page.getByRole('button', { name: 'Generate flashcards' }).click();
+    await page.getByRole('checkbox', { name: /Share study material with the selected AI provider/ }).check();
     await page.getByRole('dialog').getByRole('button', { name: 'Generate flashcards' }).click();
     await activity.getByRole('button', { name: 'Open deck', exact: true }).click();
     await page.getByRole('button', { name: 'Review due cards' }).click();
@@ -183,6 +192,5 @@ test('student completes the course learning loop and recovers notebook edits', a
     for (const course of await courses.json()) {
       expect((await request.delete(`${api}/v1/courses/${course.id}`, { headers })).status()).toBe(204);
     }
-    expect((await request.delete(`${url}/auth/v1/admin/users/${userId}`, { headers: admin })).ok()).toBeTruthy();
   }
 });

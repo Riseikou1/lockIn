@@ -1,10 +1,11 @@
+import asyncio
 import json
 import logging
 from contextlib import asynccontextmanager
 from tempfile import SpooledTemporaryFile
 from time import perf_counter
 from typing import Annotated, Literal
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 from uuid import UUID, uuid4
 
 import httpx
@@ -12,7 +13,7 @@ import psycopg
 from fastapi import Depends, FastAPI, Header, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from psycopg_pool import PoolTimeout
 from starlette.concurrency import run_in_threadpool
@@ -22,7 +23,9 @@ from .config import BUCKET, Settings
 from .database import pool_for
 from .errors import AppError, StorageError
 from .folders import folder_routes
-from .knowledge.providers import provider_for
+from .chat import Chat, chat_routes
+from .credentials import Credentials, credential_routes
+from .knowledge.processing import ProcessingService
 from .knowledge.repository import Knowledge
 from .knowledge.routes import knowledge_routes
 from .knowledge.tutor import Tutor
@@ -45,7 +48,7 @@ def error_response(request: Request, status: int, code: str, message: str) -> JS
                         status, headers=headers)
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, *, model_transport=None) -> FastAPI:
     settings = settings or Settings()
 
     @asynccontextmanager
@@ -59,9 +62,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 app.state.pool = pool
                 app.state.supabase = supabase
                 app.state.library = Library(pool, supabase)
+                app.state.upload_slots = asyncio.Semaphore(4)
                 async with httpx.AsyncClient(timeout=httpx.Timeout(17, connect=4), trust_env=False,
-                                             limits=httpx.Limits(max_connections=12)) as model_client:
-                    knowledge = Knowledge(pool, app.state.library, settings, provider_for(settings, model_client))
+                                             limits=httpx.Limits(max_connections=12), transport=model_transport) as model_client:
+                    app.state.credentials = Credentials(pool, model_client, settings)
+                    app.state.processing = ProcessingService(app.state.library)
+                    app.state.chat = Chat(pool, app.state.credentials, app.state.processing)
+                    knowledge = Knowledge(pool, app.state.library, app.state.credentials)
                     app.state.knowledge = knowledge
                     app.state.tutor = Tutor(knowledge)
                     app.state.learning = Learning(knowledge)
@@ -69,7 +76,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             await pool.close()
 
-    app = FastAPI(title="LockIn API", version="3.0.0", lifespan=lifespan)
+    app = FastAPI(title="LockIn API", version="5.0.0", lifespan=lifespan)
 
     @app.middleware("http")
     async def request_metadata(request: Request, call_next):
@@ -127,6 +134,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     Store = Annotated[Library, Depends(library)]
     app.include_router(knowledge_routes(auth))
+    app.include_router(credential_routes(auth))
+    app.include_router(chat_routes(auth))
     app.include_router(learning_routes(auth))
     app.include_router(folder_routes(auth))
     app.include_router(study_plan_routes(auth))
@@ -140,6 +149,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def ready(request: Request) -> dict[str, str]:
         request.state.dependency = "postgres"
         async with request.app.state.pool.connection() as conn:
+            await conn.execute("select provider from ai_buddy_private.ai_credentials limit 0")
             await conn.execute("select id, parent_id from public.courses limit 0")
             await conn.execute("select id from public.materials limit 0")
             await conn.execute("select consent_revision from ai_buddy_private.knowledge_preferences limit 0")
@@ -184,8 +194,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.delete("/v1/courses/{course}", status_code=204)
     async def delete_course(course: UUID, identity: Identity, store: Store) -> Response:
-        await store.delete_course(identity[0].id, course)
-        return Response(status_code=204)
+        done = await store.delete_course(identity[0].id, course)
+        return Response(status_code=204 if done else 202)
 
     files_path = "/v1/courses/{course}/files"
 
@@ -212,17 +222,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         too_large = AppError(413, "file_too_large", "The file exceeds this workspace’s per-file upload limit.")
         if content_length is not None and int(content_length) > settings.max_upload_bytes:
             raise too_large
-        with SpooledTemporaryFile(max_size=1024**2) as stream:
-            size = 0
-            async for chunk in request.stream():
-                size += len(chunk)
-                if size > settings.max_upload_bytes:
-                    raise too_large
-                await run_in_threadpool(stream.write, chunk)
-            if not size:
-                raise AppError(422, "empty_file", "Choose a file that is not empty.")
-            validated = await run_in_threadpool(validate_file, stream, name, size)
-            return await store.upload(identity[0].id, course, upload_id, stream, validated)
+        slots = request.app.state.upload_slots
+        if slots.locked():
+            raise AppError(429, "upload_busy", "Uploads are busy. Try again shortly.")
+        try:
+            async with asyncio.timeout(55), slots:
+                with SpooledTemporaryFile(max_size=1024**2) as stream:
+                    size = 0
+                    async for chunk in request.stream():
+                        size += len(chunk)
+                        if size > settings.max_upload_bytes:
+                            raise too_large
+                        await run_in_threadpool(stream.write, chunk)
+                    if not size:
+                        raise AppError(422, "empty_file", "Choose a file that is not empty.")
+                    validated = await run_in_threadpool(validate_file, stream, name, size)
+                    return await store.upload(identity[0].id, course, upload_id, stream, validated)
+        except TimeoutError:
+            raise AppError(408, "upload_interrupted", "The upload took too long. Retry with the same file.") from None
 
     @app.get(files_path + "/{material}", response_model=Material)
     async def get_file(course: UUID, material: UUID, identity: Identity, store: Store):
@@ -235,6 +252,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post(files_path + "/{material}/download")
     async def download_file(course: UUID, material: UUID, identity: Identity, store: Store) -> Download:
         return await store.download(identity[0].id, identity[1], course, material)
+
+    @app.get(files_path + "/{material}/content")
+    async def file_content(course: UUID, material: UUID, identity: Identity, store: Store):
+        row = await store.downloadable(identity[0].id, course, material)
+        storage = store.storage
+        path = f"/storage/v1/object/{BUCKET}/{row['object_key']}"
+        upstream = await storage.client.send(storage.client.build_request("GET", path, headers=storage.write_headers),
+                                             stream=True)
+        if not upstream.is_success:
+            await upstream.aclose()
+            raise StorageError
+
+        async def body():
+            try:
+                async for chunk in upstream.aiter_bytes(128 * 1024):
+                    yield chunk
+            finally:
+                await upstream.aclose()
+
+        return StreamingResponse(body(), media_type=row["media_type"], headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(row['display_name'], safe='')}",
+            "Content-Length": str(row["size_bytes"]),
+            "X-Content-Type-Options": "nosniff",
+        })
 
     @app.delete(files_path + "/{material}", status_code=204)
     async def delete_file(course: UUID, material: UUID, identity: Identity, store: Store) -> Response:

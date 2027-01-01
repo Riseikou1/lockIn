@@ -88,6 +88,18 @@ class Supabase:
 
     async def remove(self, key: str) -> None:
         await self.storage("DELETE", f"/object/{BUCKET}", json={"prefixes": [key]})
+        state = await self.storage("GET", f"/object/info/{BUCKET}/{key}", allowed=(400, 404))
+        if state.status_code == 404:
+            return
+        if state.status_code == 400:
+            try:
+                error = state.json()
+                if error.get("code") == "NoSuchKey" or (str(error.get("statusCode")) == "404"
+                                                        and error.get("error") in {"not_found", "Object not found"}):
+                    return
+            except (ValueError, AttributeError):
+                pass
+        raise StorageError
 
     async def signed_download(self, token: str, key: str, name: str) -> Download:
         seconds = self.settings.download_ttl_seconds

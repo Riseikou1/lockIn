@@ -152,33 +152,3 @@ def test_localized_labels_keep_source_text():
     note = build_notes(output, config, sources)
     assert note["title"] == "Resumen"
     assert output.sections[0].quote in STUDY_TEXT
-
-
-async def test_external_adapter_enforces_structured_schema():
-    import json
-
-    import httpx
-
-    from ai_buddy.config import KnowledgeSettings
-    from ai_buddy.knowledge.providers import OpenAI
-
-    malformed = False
-
-    def transport(request):
-        sent = json.loads(request.content)
-        assert sent["store"] is False and sent["max_completion_tokens"] == 400
-        schema = sent["response_format"]["json_schema"]
-        assert schema["strict"] is True and schema["schema"]["additionalProperties"] is False
-        content = {"sections": [{"heading": "Section", "chunk": "a", "quote": "Source statement."}]}
-        if malformed:
-            content["unexpected"] = True
-        return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(content)}}],
-                                         "usage": {"prompt_tokens": 100, "completion_tokens": 20}})
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
-        provider = OpenAI(KnowledgeSettings(_env_file=None, openai_api_key="synthetic-test-key"), client)
-        usage = await provider.structured("notes", NoteOutput, "synthetic", {}, 400, offline_generate)
-        assert usage[0].sections[0].quote == "Source statement." and usage[2:] == (100, 20)
-        malformed = True
-        with pytest.raises(ProviderError, match="provider_invalid_output"):
-            await provider.structured("notes", NoteOutput, "synthetic", {}, 400, offline_generate)

@@ -3,19 +3,22 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, Response
 from psycopg.errors import CheckViolation
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .database import many, one, scoped
 from .errors import AppError
 from .knowledge.status import PROCESSING_FIELDS, PROCESSING_JOIN
-from .library import COURSE_FIELDS, missing_file
+from .library import COURSE_FIELDS, VISIBLE, missing_file
+from .knowledge.routes import SmallRequests
 from .models import Course, CourseFields, Material, Payload
-
-VISIBLE = "select ai_buddy_private.visible_library_folders()"
 
 
 class FolderFields(CourseFields):
     parent_id: UUID | None = None
+
+
+class FolderDelete(Payload):
+    file_ids: list[UUID] = Field(max_length=500)
 
 
 class MoveFile(Payload):
@@ -39,13 +42,13 @@ async def lock_tree(conn, owner: UUID) -> None:
 
 
 def folder_routes(auth) -> APIRouter:
-    router = APIRouter(prefix="/v1")
+    router = APIRouter(prefix="/v1", route_class=SmallRequests)
     Identity = Annotated[tuple, Depends(auth)]
 
     @router.get("/folders", response_model=list[Course])
-    async def folders(request: Request, identity: Identity, trash: bool = False):
+    async def folders(request: Request, identity: Identity):
         async with scoped(request.app.state.pool, identity[0].id) as conn:
-            condition = "trashed_at is not null" if trash else f"id in ({VISIBLE})"
+            condition = f"id in ({VISIBLE})"
             return await many(conn, f"""select {COURSE_FIELDS} from public.courses
                 where {condition} order by updated_at desc, id""")
 
@@ -76,30 +79,23 @@ def folder_routes(auth) -> APIRouter:
                 raise
             raise AppError(409, "folder_parent_cycle", "A folder cannot be moved into itself or one of its subfolders.") from None
 
-    @router.delete("/folders/{folder}", status_code=204)
-    async def trash_folder(request: Request, identity: Identity, folder: UUID):
-        owner = identity[0].id
-        async with scoped(request.app.state.pool, owner) as conn:
-            await lock_tree(conn, owner)
-            await visible_folder(conn, folder)
-            await conn.execute("update public.courses set trashed_at = now() where id = %s", (folder,))
-        return Response(status_code=204)
+    @router.get("/folders/{folder}/deletion")
+    async def folder_manifest(folder: UUID, request: Request, identity: Identity):
+        return await request.app.state.library.folder_manifest(identity[0].id, folder)
 
-    @router.post("/folders/{folder}/restore", response_model=Course)
-    async def restore(request: Request, identity: Identity, folder: UUID):
-        owner = identity[0].id
-        async with scoped(request.app.state.pool, owner) as conn:
-            await lock_tree(conn, owner)
-            row = await one(conn, "select parent_id from public.courses where id = %s and trashed_at is not null", (folder,))
-            if row is None:
-                raise AppError(404, "folder_not_found", "This folder could not be found in Trash.")
-            parent = row["parent_id"]
-            if parent is not None:
-                parent_visible = await one(conn, f"select id from ({VISIBLE}) as f(id) where id = %s", (parent,))
-                if not parent_visible:
-                    raise AppError(409, "restore_parent_first", "Restore the parent folder first.")
-            return await one(conn, f"""update public.courses set trashed_at = null where id = %s
-                returning {COURSE_FIELDS}""", (folder,))
+    @router.post("/folders/{folder}/deletion")
+    async def delete_folder(folder: UUID, body: FolderDelete, request: Request, identity: Identity):
+        done = await request.app.state.library.delete_course(identity[0].id, folder, expected=body.file_ids)
+        return {"complete": done}
+
+    @router.get("/library/deletions")
+    async def pending(request: Request, identity: Identity):
+        async with scoped(request.app.state.pool, identity[0].id) as conn:
+            files = await many(conn, """select id, course_id, display_name from public.materials
+                where status = 'deleting' and removal_root is null order by updated_at desc limit 100""")
+            folders = await many(conn, """select id, title from public.courses
+                where removal_root = id order by updated_at desc limit 100""")
+        return {"files": files, "folders": folders}
 
     @router.get("/library/files", response_model=list[Material])
     async def files(request: Request, identity: Identity, folder: UUID | None = None,
@@ -113,6 +109,7 @@ def folder_routes(auth) -> APIRouter:
                 from public.materials m {PROCESSING_JOIN}
                 where coalesce(m.library_folder_id, m.course_id) in ({VISIBLE})
                   and (%s::uuid is null or coalesce(m.library_folder_id, m.course_id) = %s)
+                  and m.status <> 'deleting'
                   and strpos(lower(m.display_name), lower(%s)) > 0
                 order by m.updated_at desc, m.id limit %s offset %s""",
                               (folder, folder, q.strip(), 8 if recent else 100, offset))
@@ -136,7 +133,7 @@ def folder_routes(auth) -> APIRouter:
     @router.get("/library/activity", response_model=list[StudyActivity])
     async def activity(request: Request, identity: Identity, kind: Literal["note", "deck", "attempt"] | None = None):
         async with scoped(request.app.state.pool, identity[0].id) as conn:
-            return await many(conn, f"""with visible(id) as ({VISIBLE}), activity as (
+            return await many(conn, f"""with visible(id) as (select id from public.courses where status = 'active' and trashed_at is null), activity as (
                 select 'note' kind, n.id, n.course_id folder_id, n.title, n.updated_at from ai_buddy_private.learning_notes n
                   join visible v on n.course_id = v.id
                 union all

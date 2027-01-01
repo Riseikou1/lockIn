@@ -1,7 +1,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.routing import APIRoute
 
 from ..errors import AppError
@@ -106,10 +106,11 @@ def learning_routes(auth):
         return await service.get_job(identity[0].id, course, job)
 
     @router.post("/jobs", response_model=c.Job, response_model_exclude_none=True, status_code=202)
-    async def start_job(course: UUID, body: c.Generation, identity: Identity, service: Service, tasks: BackgroundTasks):
+    async def start_job(course: UUID, body: c.Generation, identity: Identity, service: Service):
         row, start = await service.start_job(identity[0].id, course, body)
         if start:
-            tasks.add_task(service.run_job, identity[0].id, course, row["id"])
+            await service.run_job(identity[0].id, course, row["id"])
+            row = await service.get_job(identity[0].id, course, row["id"])
         return row
 
     @router.delete("/jobs/{job}", response_model=c.Job, response_model_exclude_none=True)
@@ -117,11 +118,11 @@ def learning_routes(auth):
         return await service.cancel_job(identity[0].id, course, job)
 
     @router.post("/jobs/{job}/retry", response_model=c.Job, response_model_exclude_none=True, status_code=202)
-    async def retry_job(course: UUID, job: UUID, body: c.AttemptStart, identity: Identity, service: Service,
-                        tasks: BackgroundTasks):
-        row, start = await service.retry_job(identity[0].id, course, job, body.request_id)
+    async def retry_job(course: UUID, job: UUID, body: c.RetryGeneration, identity: Identity, service: Service):
+        row, start = await service.retry_job(identity[0].id, course, job, body.request_id, body.consent)
         if start:
-            tasks.add_task(service.run_job, identity[0].id, course, row["id"])
+            await service.run_job(identity[0].id, course, row["id"])
+            row = await service.get_job(identity[0].id, course, row["id"])
         return row
 
     @router.get("/quizzes", response_model=list[c.Quiz])
@@ -145,11 +146,11 @@ def learning_routes(auth):
         return await service.save_answer(identity[0].id, course, attempt, question, body)
 
     @router.post("/attempts/{attempt}/submit", response_model=c.AttemptSummary)
-    async def submit(course: UUID, attempt: UUID, body: c.AttemptSubmit, identity: Identity, service: Service,
-                     tasks: BackgroundTasks):
+    async def submit(course: UUID, attempt: UUID, body: c.AttemptSubmit, identity: Identity, service: Service):
         row, job = await service.submit_attempt(identity[0].id, course, attempt, body)
         if job:
-            tasks.add_task(service.run_job, identity[0].id, course, job)
+            await service.run_job(identity[0].id, course, job)
+            row = await service.attempt(identity[0].id, course, attempt)
         return row
 
     @router.get("/decks", response_model=list[c.Deck])

@@ -4,6 +4,8 @@ from uuid import UUID
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from ..ai import Provider
+
 Difficulty = Literal["beginner", "intermediate", "advanced"]
 QuestionKind = Literal["choice", "boolean", "short", "blank"]
 Rating = Literal["again", "hard", "good", "easy"]
@@ -92,7 +94,15 @@ class TopicMerge(Input):
     target_id: UUID
 
 
+class RetryGeneration(Input):
+    request_id: UUID
+    consent: bool = False
+
+
 class Generation(Input):
+    consent: bool = False
+    provider: Provider | None = None
+    model: str | None = Field(default=None, max_length=100)
     kind: Kind
     request_id: UUID
     language: bounded(40) = "English"
@@ -199,6 +209,7 @@ class AnswerEdit(Input):
 
 
 class AttemptSubmit(Input):
+    consent: bool = False
     revision: int = Field(ge=1, le=2**31 - 2)
     request_id: UUID
 

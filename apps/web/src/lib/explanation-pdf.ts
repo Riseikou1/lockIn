@@ -1,4 +1,4 @@
-import { materialUrl, type Material } from './api';
+import { materialContent, type Material } from './api';
 import { sections, sourceLabel, unitState, type ExplanationBatch } from './explanations';
 
 const width = 952;
@@ -32,8 +32,7 @@ function jpeg(canvas: HTMLCanvasElement): Promise<ArrayBuffer> {
 
 export async function exportExplanationPdf(file: Material, batch: ExplanationBatch) {
   const { PDFDocument, PDFName } = await import('pdf-lib');
-  const { href } = await materialUrl(file.course_id, file.id);
-  const response = await fetch(href, { cache: 'no-store', referrerPolicy: 'no-referrer' });
+  const response = await materialContent(file.course_id, file.id);
   if (!response.ok) throw new Error('Could not load the original PDF.');
   const original = await PDFDocument.load(await response.arrayBuffer(), { updateMetadata: false });
   const output = await PDFDocument.create();

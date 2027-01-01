@@ -2,12 +2,12 @@ import type { Metadata } from 'next';
 import { cookies } from 'next/headers';
 import { LocaleProvider } from '@/lib/locale';
 import '@fontsource-variable/dm-sans';
-import '@fontsource/instrument-serif/400.css';
+import 'katex/dist/katex.min.css';
 import './globals.css';
 
 export const metadata: Metadata = {
   title: { default: 'LockIn — Your study workspace', template: '%s · LockIn' },
-  description: 'A private academic workspace for your university courses and study materials.',
+  description: 'Study your documents with AI chat, page explanations, notes, quizzes, and flashcards.',
 };
 
 const themeScript = "try{const t=localStorage.getItem('ai-buddy-theme');if(t==='dark'||t==='light')document.documentElement.dataset.theme=t}catch{}";

@@ -3,6 +3,8 @@ export type Phase = 'unprocessed' | 'queued' | 'parsing' | 'indexing' | 'ready' 
 export interface Processing {
   phase: Phase;
   attempts: number;
+  completed_units: number;
+  total_units: number | null;
   error_code: string | null;
   indexed: boolean;
   embedding_model: string | null;
@@ -38,11 +40,12 @@ export interface Preview {
 }
 
 export interface KnowledgeConfig {
-  provider: 'disabled' | 'openai' | 'offline';
+  provider: 'disabled' | 'openai' | 'anthropic' | 'gemini' | 'offline';
   allow_openai: boolean;
   embedding_model: string | null;
   can_embed: boolean;
   can_tutor: boolean;
+  model?: string | null;
 }
 
 export interface Conversation {
@@ -121,9 +124,10 @@ export function issueText(code: string) {
   return issueMessages[code] ?? 'The operation could not finish. Try again.';
 }
 
-export function locationText(locator: Locator) {
-  const label = { page: 'Page', slide: 'Slide', section: 'Section', paragraph: 'Text block', image: 'Image' }[locator.kind];
-  return `${label} ${locator.start}${locator.end && locator.end !== locator.start ? `–${locator.end}` : ''}${locator.section ? ` · ${locator.section}` : ''}${locator.image_ref && locator.kind !== 'image' ? ` · Image ${locator.image_ref}` : ''}`;
+export function locationText(locator: Locator, korean = typeof document !== 'undefined' && document.documentElement.lang === 'ko') {
+  const label = (korean ? { page: '페이지', slide: '슬라이드', section: '섹션', paragraph: '텍스트 블록', image: '이미지' }
+    : { page: 'Page', slide: 'Slide', section: 'Section', paragraph: 'Text block', image: 'Image' })[locator.kind];
+  return `${label} ${locator.start}${locator.end && locator.end !== locator.start ? `–${locator.end}` : ''}${locator.section ? ` · ${locator.section}` : ''}${locator.image_ref && locator.kind !== 'image' ? ` · ${korean ? '이미지' : 'Image'} ${locator.image_ref}` : ''}`;
 }
 
 export function isProcessing(phase: Phase | undefined) {

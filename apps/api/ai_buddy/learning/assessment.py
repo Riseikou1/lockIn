@@ -166,9 +166,9 @@ class Assessment:
                 await self.finish_attempt(conn, owner, course, row, questions, answers)
                 return await self.attempt_row(conn, course, attempt), None
             try:
-                job, new = await self.reserve_job(conn, owner, course, payload.request_id, "grade", {"attempt": str(attempt)})
+                job, new = await self.reserve_job(conn, owner, course, payload.request_id, "grade", {"attempt": str(attempt), "consent": payload.consent})
             except AppError as exc:
-                if exc.code not in {"external_consent_required", "learning_ai_unavailable"}:
+                if exc.code not in {"external_consent_required", "learning_ai_unavailable", "byok_required", "provider_key_rejected"}:
                     raise
                 results = {key: result if result is not None else grade(
                     "ungradable", 0, 0, "An approved semantic grader was unavailable for this written answer.")

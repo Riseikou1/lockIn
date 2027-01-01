@@ -2,9 +2,10 @@
 
 import { useEffect, useState } from 'react';
 import { Download, Layers, ListChecks, NotebookPen } from 'lucide-react';
-import { downloadFile, errorText, materialUrl, type Material } from '@/lib/api';
+import { downloadFile, errorText, materialContent, type Material } from '@/lib/api';
 import { useLocale } from '@/lib/locale';
 import { locationText, type Preview } from '@/lib/knowledge';
+import { limitation } from '@/lib/explanations';
 import { useResource } from '@/lib/use-resource';
 import { Button } from './ui/button';
 import { ErrorState, Skeleton } from './states';
@@ -12,8 +13,8 @@ import { PageExplanations } from './learning/page-explanations';
 
 const inline = new Set(['pdf', 'png', 'jpeg', 'jpg', 'webp', 'txt', 'md']);
 
-export function DocumentDesk({ file, onGenerate, onTutor }: {
-  file: Material; onGenerate: (kind: 'notes' | 'quiz' | 'cards') => void; onTutor: () => void;
+export function DocumentDesk({ file, onGenerate, onProcess, processing, page }: {
+  file: Material; onGenerate: (kind: 'notes' | 'quiz' | 'cards') => void; onProcess: () => void; processing: boolean; page?: number;
 }) {
   const { t } = useLocale();
   const hasOriginal = inline.has(file.extension);
@@ -21,10 +22,10 @@ export function DocumentDesk({ file, onGenerate, onTutor }: {
   const [downloadError, setDownloadError] = useState('');
   const canStudy = file.processing?.has_preview && file.status === 'uploaded';
   return <section className="document-desk" aria-labelledby="document-title">
-    <div className="learning-heading"><h2 id="document-title">{file.display_name}</h2>
+    <div className="learning-heading"><h1 id="document-title">{file.display_name}</h1>
       <Button variant="secondary" size="small" onClick={() => {
         setDownloadError('');
-        void downloadFile(file.course_id, file.id).catch((cause: unknown) => setDownloadError(errorText(cause)));
+        void downloadFile(file.course_id, file.id, file.display_name).catch((cause: unknown) => setDownloadError(errorText(cause)));
       }}><Download size={16} aria-hidden /> {t('Download original', '원본 다운로드')}</Button>
     </div>
     {downloadError && <ErrorState message={downloadError} />}
@@ -35,10 +36,11 @@ export function DocumentDesk({ file, onGenerate, onTutor }: {
       <Button variant="ghost" size="small" disabled={!canStudy} onClick={() => onGenerate('notes')}><NotebookPen size={15} aria-hidden /> {t('Generate notes', '노트 생성')}</Button>
       <Button variant="ghost" size="small" disabled={!canStudy} onClick={() => onGenerate('cards')}><Layers size={15} aria-hidden /> {t('Generate flashcards', '플래시카드 생성')}</Button>
       <Button variant="ghost" size="small" disabled={!canStudy} onClick={() => onGenerate('quiz')}><ListChecks size={15} aria-hidden /> {t('Generate quiz', '퀴즈 생성')}</Button>
-      <Button variant="ghost" size="small" disabled={!canStudy} onClick={onTutor}>{t('AI Tutor', 'AI 튜터')}</Button>
+      {!canStudy && <Button variant="secondary" size="small" disabled={processing} onClick={onProcess}>
+        {processing ? t('Extracting…', '추출 중…') : t('Extract text', '텍스트 추출')}</Button>}
     </div>
     {view === 'explanations' ? <PageExplanations file={file} original={(page) => <Original file={file} page={page} />} /> :
-      view === 'original' ? <Original file={file} /> : canStudy ? <Extracted file={file} /> :
+      view === 'original' ? <Original file={file} page={page} /> : canStudy ? <Extracted file={file} /> :
       <p className="quiet-state">{t('Process this file to read the extracted content.', '파일을 처리하면 추출된 내용을 읽을 수 있습니다.')}</p>}
   </section>;
 }
@@ -53,8 +55,7 @@ function Original({ file, page }: { file: Material; page?: number }) {
     let src: string | undefined;
     async function load() {
       try {
-        const url = await materialUrl(courseId, id, controller.signal);
-        const response = await fetch(url, { signal: controller.signal, cache: 'no-store', referrerPolicy: 'no-referrer' });
+        const response = await materialContent(courseId, id, controller.signal);
         if (!response.ok) throw new Error('Original unavailable');
         const bytes = await response.arrayBuffer();
         if (controller.signal.aborted) return;
@@ -83,6 +84,10 @@ function Extracted({ file }: { file: Material }) {
     {content.error && <ErrorState message={content.error} onRetry={content.refresh} />}
     {!content.data && content.loading && <Skeleton />}
     {content.data && <div className="document-preview" aria-label={t('Extracted content', '추출된 내용')}>
+      {!!content.data.warnings.length && <details className="source-warnings"><summary>{t('Extraction limitations', '자료 추출 제한')}</summary>
+        <ul>{content.data.warnings.map((warning) => <li key={warning}>{limitation(warning, t)}</li>)}</ul></details>}
+      {content.data.blocks.length === 0 && <p>{t('No text was extracted. Use the original or enable images in AI Chat.',
+        '추출된 텍스트가 없습니다. 원본을 열거나 AI 채팅에서 이미지 공유를 선택하세요.')}</p>}
       {content.data.blocks.map((block, index) => <div key={index} className={`document-block document-${block.kind}`}>
         <small>{locationText(block.locator)}</small>
         {block.kind === 'heading' ? <h3>{block.text}</h3> : <p>{block.text}</p>}

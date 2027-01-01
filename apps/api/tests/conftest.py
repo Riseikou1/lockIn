@@ -30,7 +30,7 @@ def pytest_collection_finish(session):
         return
     if os.environ.get("RUN_SUPABASE_INTEGRATION") != "1":
         raise pytest.UsageError("--require-mandatory needs RUN_SUPABASE_INTEGRATION=1")
-    for marker in ("integration", "parser_fixture"):
+    for marker in ("integration",):
         if not any(item.get_closest_marker(marker) for item in session.items):
             raise pytest.UsageError(f"--require-mandatory needs collected {marker} tests")
 

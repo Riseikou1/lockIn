@@ -1,6 +1,5 @@
 import re
 from pathlib import Path
-from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import AliasChoices, Field, SecretStr, field_validator
@@ -35,23 +34,15 @@ def database_url_for(value: SecretStr, role: str) -> SecretStr:
     return value
 
 
-class KnowledgeSettings(BaseSettings):
+class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=ROOT_ENV, env_file_encoding="utf-8", extra="ignore",
         hide_input_in_errors=True, populate_by_name=True,
     )
 
-    knowledge_provider: Literal["disabled", "openai", "offline"] = "disabled"
-    openai_api_key: SecretStr | None = None
-    knowledge_chat_model: str = Field(default="gpt-4.1-mini", pattern=r"^[a-zA-Z0-9._-]{1,100}$")
-    knowledge_embedding_model: Literal["text-embedding-3-small", "text-embedding-3-large"] = "text-embedding-3-small"
-    knowledge_top_k: int = Field(default=6, ge=1, le=12)
-    knowledge_context_bytes: int = Field(default=12000, ge=2000, le=24000)
-    knowledge_turns_per_hour: int = Field(default=12, ge=1, le=60)
-    knowledge_parse_only: bool = False
-
-
-class Settings(KnowledgeSettings):
+    byok_encryption_key: SecretStr | None = None
+    byok_key_version: int = Field(default=1, ge=1)
+    byok_previous_keys: dict[int, SecretStr] = Field(default_factory=dict)
     supabase_url: str = Field(validation_alias=AliasChoices("SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_URL"))
     supabase_public_key: SecretStr = Field(
         min_length=1, validation_alias=AliasChoices("SUPABASE_PUBLIC_KEY", "NEXT_PUBLIC_SUPABASE_KEY"),

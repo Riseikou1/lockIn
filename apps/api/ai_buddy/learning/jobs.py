@@ -10,12 +10,12 @@ from psycopg.types.json import Jsonb
 
 from ..database import many, one, scoped
 from ..errors import AppError
-from ..knowledge.providers import OpenAI, ProviderError
+from ..knowledge.providers import ProviderError
 from ..knowledge.retrieval import search
-from .assessment import Assessment, objective, offline_grade, rubric_results
+from .assessment import Assessment, objective, rubric_results
 from .contracts import Generation
 from .generation import (GRADE_SYSTEM, OUTPUT_TOKENS, SAFE, SCHEMAS, TASKS, GradingOutput, build_exercises,
-                         build_notes, build_topics, localized, offline_generate, preview_context, topic_key)
+                         build_notes, build_topics, localized, preview_context, topic_key)
 from .workspace import (ATTEMPTS, CARDS, DECKS, JOBS, OBJECTIVES, QUESTIONS, QUIZZES, SCHEMA, TOPICS,
                         Workspace, conflict, current_refs, decorate_refs, live_refs, missing, required)
 
@@ -49,18 +49,6 @@ class Learning(Assessment, Workspace):
         super().__init__(knowledge)
         self.slots = asyncio.Semaphore(4)
 
-    async def consent(self, conn, course):
-        provider = self.knowledge.provider
-        if not provider or not hasattr(provider, "structured"):
-            raise AppError(503, "learning_ai_unavailable", "Learning generation is unavailable in this workspace.")
-        if isinstance(provider, OpenAI):
-            row = await one(conn, f"""select consent_revision from {SCHEMA}.knowledge_preferences
-                where course_id = %s and allow_openai""", (course,))
-            if not row:
-                raise AppError(403, "external_consent_required", "Enable external AI for this course in AI Tutor before continuing.")
-            return row["consent_revision"]
-        return None
-
     async def expire(self, conn, *, reset_course=None):
         await conn.execute(f"""update {JOBS} set status = 'failed', error_code = 'learning_timeout',
             finished_at = now() where status = 'pending' and deadline <= clock_timestamp()""")
@@ -77,7 +65,9 @@ class Learning(Assessment, Workspace):
             if existing["kind"] != kind or existing["input"] != payload:
                 raise conflict("This request identifier was already used for different work.")
             return existing, False
-        consent = await self.consent(conn, course)
+        if not payload.get("consent"):
+            raise AppError(403, "external_consent_required", "Approve sending learning material to your selected provider.")
+        byok = await self.knowledge.credentials.selection(conn, payload.get("provider"), payload.get("model"))
         allowance = await one(conn, f"""select count(*) filter (where created_at >= now() - interval '1 hour') as hourly,
             bool_or(status = 'pending') as pending from {JOBS}
             where owner_id = %s and (created_at >= now() - interval '1 hour' or status = 'pending')""", (owner,))
@@ -85,8 +75,8 @@ class Learning(Assessment, Workspace):
             raise AppError(409, "learning_job_pending", "Wait for the current learning job or cancel it.")
         if allowance["hourly"] >= 16:
             raise AppError(429, "learning_rate_limit", "The hourly learning AI limit has been reached. Try again later.")
-        row = await one(conn, f"""insert into {JOBS} (owner_id, course_id, request_id, kind, input, consent_revision)
-            values (%s,%s,%s,%s,%s,%s) returning *""", (owner, course, request_id, kind, Jsonb(payload), consent))
+        row = await one(conn, f"""insert into {JOBS} (owner_id, course_id, request_id, kind, input, byok_provider, byok_model)
+            values (%s,%s,%s,%s,%s,%s,%s) returning *""", (owner, course, request_id, kind, Jsonb(payload), *byok))
         return row, True
 
     async def targets(self, conn, course, config):
@@ -151,11 +141,12 @@ class Learning(Assessment, Workspace):
                     where grading_job_id = %s and status = 'grading'""", (job,))
             return await self.describe_job(conn, course, row)
 
-    async def retry_job(self, owner, course, job, request_id):
+    async def retry_job(self, owner, course, job, request_id, consent):
         original = await self.get_job(owner, course, job)
         if original["kind"] == "grade" or original["status"] not in {"failed", "canceled"} and original["error_code"] != "sources_changed":
             raise conflict("This job does not need a generation retry.")
-        config = Generation.model_validate({**original["input"], "request_id": request_id})
+        config = Generation.model_validate({**original["input"], "request_id": request_id,
+            "consent": consent, "provider": original["byok_provider"], "model": original["byok_model"]})
         return await self.start_job(owner, course, config)
 
     async def accept_topics(self, owner, course, job):
@@ -184,22 +175,19 @@ class Learning(Assessment, Workspace):
                 and j.deadline > clock_timestamp() and c.status = 'active'""", (course, job))
         if not row:
             raise Stopped
-        try:
-            if await self.consent(conn, course) != row["consent_revision"]:
-                raise ProviderError("external_consent_changed")
-        except AppError as exc:
-            raise ProviderError(exc.code) from exc
+        if not row["byok_provider"]:
+            raise ProviderError("byok_required")
         return row
 
-    async def model_call(self, owner, course, job, usage, name, schema, instructions, data, tokens, offline):
-        async def request():
-            async with asyncio.timeout(20):
-                return await self.knowledge.provider.structured(name, schema, instructions, data, tokens, offline)
+    async def model_call(self, owner, course, job, usage, schema, instructions, data, tokens):
+        async def request(row):
+            return await self.knowledge.credentials.structured(owner, instructions, schema, data, tokens,
+                                                               row["byok_provider"], row["byok_model"])
 
         for attempt in range(2):
             async with scoped(self.pool, owner) as conn:
-                await self.active_job(conn, course, job)
-            task = asyncio.create_task(request())
+                row = await self.active_job(conn, course, job)
+            task = asyncio.create_task(request(row))
             try:
                 while not task.done():
                     done, _ = await asyncio.wait({task}, timeout=.75)
@@ -281,11 +269,11 @@ class Learning(Assessment, Workspace):
                 groups.setdefault(item["material_id"], []).append(item)
             rows = [group[index] for index in range(max(map(len, groups.values()), default=0))
                     for group in groups.values() if index < len(group)]
-        data, offered = preview_context(config, rows, targets, self.knowledge.settings.knowledge_context_bytes)
+        data, offered = preview_context(config, rows, targets, 12_000)
         if not offered:
             raise ProviderError("insufficient_learning_evidence")
-        body = await self.model_call(owner, course, job, usage, f"learning_{config.kind}", SCHEMAS[config.kind],
-                                     SAFE + TASKS[config.kind], data, OUTPUT_TOKENS, offline_generate)
+        body = await self.model_call(owner, course, job, usage, SCHEMAS[config.kind],
+                                     SAFE + TASKS[config.kind], data, OUTPUT_TOKENS)
         if config.kind == "notes":
             draft = build_notes(body, config, offered)
             result, items = {"draft": draft}, [draft]
@@ -350,8 +338,7 @@ class Learning(Assessment, Workspace):
         if semantic:
             if len(json.dumps(data, ensure_ascii=False).encode()) > 32_000:
                 raise ProviderError("grading_input_limit")
-            body = await self.model_call(owner, course, job, usage, "learning_grade", GradingOutput, GRADE_SYSTEM,
-                                         data, 4500, offline_grade)
+            body = await self.model_call(owner, course, job, usage, GradingOutput, GRADE_SYSTEM, data, 4500)
             results.update(rubric_results(body, {item["question"] for item in semantic}))
         async with self.scope(owner, course, write=True) as conn:
             await self.active_job(conn, course, job)

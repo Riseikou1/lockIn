@@ -10,6 +10,12 @@ dependencies = [
     "psycopg-pool==3.3.4",
     "pydantic-settings==2.16.4",
     "uvicorn==0.58.0",
+    "cryptography==51.0.1",
+    "pypdf==7.4.2",
+    "pypdfium2==5.16.1",
+    "python-docx==1.2.0",
+    "python-pptx==1.0.2",
+    "pillow==13.0.0",
 ]
 
 [dependency-groups]
@@ -21,6 +27,5 @@ asyncio_default_fixture_loop_scope = "function"
 pythonpath = ["."]
 markers = [
     "integration: requires a prepared local Supabase stack",
-    "parser_fixture: requires the locked CPU parser, model cache and OCR",
     "live_provider: optional synthetic check requiring authorization for paid API use",
 ]

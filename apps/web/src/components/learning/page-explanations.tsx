@@ -22,6 +22,7 @@ export function PageExplanations({ file, original }: { file: Material; original:
   const [selection, setSelection] = useState<number[] | null>(null);
   const [selectedUnit, setSelectedUnit] = useState<number>();
   const [view, setView] = useState<'explanation' | 'combined' | 'split'>('explanation');
+  const [consent, setConsent] = useState(false);
   const [action, setAction] = useState('');
   const [error, setError] = useState('');
   const retry = useRef<{ signature: string; id: string } | undefined>(undefined);
@@ -35,11 +36,26 @@ export function PageExplanations({ file, original }: { file: Material; original:
   const isPdf = file.extension === 'pdf';
   const refresh = resource.refresh;
 
-  useEffect(() => {
-    if (!pending || batch?.status !== 'active') return;
-    const timer = window.setInterval(refresh, 1400);
-    return () => window.clearInterval(timer);
-  }, [pending, batch?.status, refresh]);
+  const execution = useRef<AbortController | null>(null);
+  useEffect(() => () => { execution.current?.abort(); }, []);
+
+  async function process(next: ExplanationBatch) {
+    const controller = new AbortController();
+    execution.current = controller;
+    setAction('generate');
+    try {
+      let batch = next;
+      while (batch.status === 'active' && batch.units.some(({ status }) => status === 'queued' || status === 'working')) {
+        batch = await api<ExplanationBatch>(`${base}/${batch.id}/step`, {
+          method: 'POST', body: { consent }, signal: controller.signal,
+        });
+        refresh();
+        if (batch.units.some(({ status, error_code }) => status === 'failed' &&
+          ['provider_key_rejected', 'provider_rate_limit', 'ai_busy', 'byok_required'].includes(error_code ?? ''))) break;
+      }
+    } catch (cause) { if (!controller.signal.aborted) setError(errorText(cause)); }
+    finally { execution.current = null; setAction(''); refresh(); jobs.refresh(); }
+  }
 
   async function start(settings: ExplanationOptions) {
     setError('');
@@ -47,11 +63,12 @@ export function PageExplanations({ file, original }: { file: Material; original:
     const signature = JSON.stringify(settings);
     if (retry.current?.signature !== signature) retry.current = { signature, id: crypto.randomUUID() };
     try {
-      const next = await api<ExplanationBatch>(base, { method: 'POST', body: { ...settings, request_id: retry.current.id } });
+      const next = await api<ExplanationBatch>(base, { method: 'POST', body: { ...settings, consent, request_id: retry.current.id } });
       retry.current = undefined;
       setActive(next.id);
       setSelectedUnit(next.units[0]?.ordinal);
       jobs.refresh();
+      await process(next);
     } catch (cause) { setError(errorText(cause)); }
     finally { setAction(''); }
   }
@@ -60,13 +77,18 @@ export function PageExplanations({ file, original }: { file: Material; original:
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     await start({ language: form.get('language') === 'ko' ? 'ko' : 'en',
-      detail: form.get('detail') as ExplanationOptions['detail'], units: selection, force: false });
+      detail: form.get('detail') as ExplanationOptions['detail'], units: selection, force: false, vision: form.get('vision') === 'on' });
   }
 
   async function change(command: 'pause' | 'resume' | 'cancel') {
     setAction(command);
     setError('');
-    try { await api(`${base}/${id}`, { method: 'PUT', body: { action: command } }); refresh(); jobs.refresh(); }
+    try {
+      if (command !== 'resume') execution.current?.abort();
+      const next = await api<ExplanationBatch>(`${base}/${id}`, { method: 'PUT', body: { action: command } });
+      refresh(); jobs.refresh();
+      if (command === 'resume') await process(next);
+    }
     catch (cause) { setError(errorText(cause)); }
     finally { setAction(''); }
   }
@@ -95,6 +117,9 @@ export function PageExplanations({ file, original }: { file: Material; original:
     </details>}
     {catalog.data?.provider === 'offline' && <p className="knowledge-notice">{t('Offline mode shows sample explanations.', '오프라인 모드는 설명 예시를 표시합니다.')}</p>}
     {catalog.data?.provider === 'disabled' && <p className="knowledge-notice">{t('Configure an AI provider to generate explanations.', '설명을 생성하려면 AI 제공자를 설정하세요.')}</p>}
+    {catalog.data?.provider !== 'disabled' && <label className="explanation-consent">
+      <input type="checkbox" checked={consent} disabled={action === 'generate'} onChange={(event) => setConsent(event.target.checked)} />
+      {' '}{t('Share these source pages with the selected AI provider', '선택한 AI 제공자에 원본 페이지 공유')}</label>}
     {!!units.length && catalog.data?.provider !== 'disabled' && <details open={!id ? true : undefined}>
       <summary>{t('Generate explanations', '설명 생성')}</summary>
       <form className="editor-form explanation-form" onSubmit={(event) => void submit(event)}>
@@ -117,7 +142,8 @@ export function PageExplanations({ file, original }: { file: Material; original:
             {' '}{sourceLabel(item.locator, t)}{item.has_text ? '' : t(' · No extracted text', ' · 추출된 텍스트 없음')}
           </label>)}
         </fieldset>
-        <Button type="submit" disabled={!!action || pending || selection?.length === 0}><Sparkles size={15} aria-hidden /> {t('Start explanation job', '설명 생성 시작')}</Button>
+        {isPdf && <label><input type="checkbox" name="vision" /> {t('Include PDF page images for scans and diagrams', '스캔 및 도표를 위한 PDF 페이지 이미지 포함')}</label>}
+        <Button type="submit" disabled={!consent || !!action || pending || selection?.length === 0}><Sparkles size={15} aria-hidden /> {t('Start explanation job', '설명 생성 시작')}</Button>
       </form>
     </details>}
     {!!jobs.data?.length && <label className="explanation-select">{t('Saved explanations', '저장된 설명')}
@@ -133,11 +159,11 @@ export function PageExplanations({ file, original }: { file: Material; original:
       <div className="document-toolbar">
         <span aria-live="polite">{finished} / {batch.units.length} {t('explained', '설명 완료')}
           {' · '}{unavailable} {t('unavailable', '원문 없음')} · {failed} {t('failed or canceled', '실패 또는 취소')}</span>
-        {pending && batch.status === 'active' && <Button size="small" variant="secondary" disabled={!!action}
+        {pending && batch.status === 'active' && action === 'generate' && <Button size="small" variant="secondary"
           onClick={() => void change('pause')}>{t('Pause', '일시 정지')}</Button>}
-        {pending && batch.status === 'paused' && <Button size="small" variant="secondary" disabled={!!action}
+        {pending && (batch.status === 'paused' || !action) && <Button size="small" variant="secondary" disabled={!consent || !!action}
           onClick={() => void change('resume')}>{t('Resume', '계속')}</Button>}
-        {pending && <Button size="small" variant="secondary" disabled={!!action}
+        {pending && <Button size="small" variant="secondary" disabled={!!action && action !== 'generate'}
           onClick={() => void change('cancel')}>{t('Cancel generation', '생성 취소')}</Button>}
         {isPdf && finished > 0 && <Button size="small" variant="secondary" disabled={!!action || pending}
           onClick={() => void exportPdf()}><Download size={15} aria-hidden /> {t('Export combined PDF', '통합 PDF 내보내기')}</Button>}
@@ -148,7 +174,7 @@ export function PageExplanations({ file, original }: { file: Material; original:
           onChange={(event) => setSelectedUnit(Number(event.target.value))}>
           {batch.units.map((item) => <option key={item.ordinal} value={item.ordinal}>{sourceLabel(item.locator, t)}</option>)}
         </select></label>
-        {sameRevision && !pending && <Button size="small" variant="secondary" disabled={!!action}
+        {sameRevision && !pending && <Button size="small" variant="secondary" disabled={!consent || !!action}
           onClick={() => void start({ ...batch.options, units: [unit.ordinal], force: true })}>{t('Regenerate this unit', '이 부분 다시 생성')}</Button>}
       </div>
       {isPdf && <div className="document-toolbar" aria-label={t('Explanation views', '설명 보기')}>

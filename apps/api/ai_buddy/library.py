@@ -1,3 +1,4 @@
+import asyncio
 from typing import BinaryIO, Literal
 from uuid import UUID
 
@@ -12,6 +13,8 @@ from .supabase import Supabase
 from .validation import ValidatedFile, filename
 
 COURSE_FIELDS = "id, title, description, status, created_at, updated_at, parent_id, trashed_at"
+VISIBLE = "select ai_buddy_private.visible_library_folders()"
+LIVE_MATERIAL = f"m.status = 'uploaded' and coalesce(m.library_folder_id, m.course_id) in ({VISIBLE})"
 ORDER = {"recent": "updated_at desc, id", "title": "lower(title), id", "oldest": "created_at, id"}
 
 
@@ -27,7 +30,8 @@ class Library:
     async def courses(self, owner: UUID, query: str, sort: Literal["recent", "title", "oldest"]) -> list[dict]:
         async with scoped(self.pool, owner) as conn:
             return await many(conn, f"""select {COURSE_FIELDS} from public.courses
-                where %s = '' or strpos(lower(title || ' ' || description), lower(%s)) > 0
+                where not library_removed and trashed_at is null
+                and (%s = '' or strpos(lower(title || ' ' || description), lower(%s)) > 0)
                 order by {ORDER[sort]}""", (query, query))
 
     async def create_course(self, owner: UUID, payload: CourseFields) -> dict:
@@ -57,7 +61,9 @@ class Library:
 
     async def material_processing(self, conn, course: UUID, material: UUID | None = None) -> list[dict]:
         return await many(conn, f"""select m.*, {PROCESSING_FIELDS} from public.materials m {PROCESSING_JOIN}
-            where m.course_id = %s and (%s::uuid is null or m.id = %s)
+            where m.course_id = %s and m.status <> 'deleting'
+              and coalesce(m.library_folder_id, m.course_id) in ({VISIBLE})
+              and (%s::uuid is null or m.id = %s)
             order by m.created_at desc, m.id""", (course, material, material))
 
     async def materials(self, owner: UUID, course: UUID) -> list[dict]:
@@ -78,7 +84,9 @@ class Library:
     async def rename(self, owner: UUID, course: UUID, material: UUID, name: str) -> dict:
         async with scoped(self.pool, owner) as conn:
             await self.course(conn, course, lock=True, active=True)
-            row = await self.material(conn, course, material)
+            row = await one(conn, f"""select m.* from public.materials m where m.id = %s and m.course_id = %s
+                and m.status <> 'deleting' and coalesce(m.library_folder_id, m.course_id) in ({VISIBLE})
+                for update""", (material, course))
             if row is None:
                 raise missing_file()
             if row["status"] != "uploaded":
@@ -91,6 +99,8 @@ class Library:
     async def reserve(self, owner: UUID, course: UUID, request_id: UUID, upload: ValidatedFile) -> dict:
         async with scoped(self.pool, owner) as conn:
             await self.course(conn, course, lock=True, active=True)
+            if not await one(conn, f"select 1 where %s in ({VISIBLE})", (course,)):
+                raise AppError(404, "folder_not_found", "This folder is no longer available for uploads.")
             row = await one(conn, """select * from public.materials where course_id = %s and request_id = %s""",
                             (course, request_id))
             if row is not None:
@@ -108,6 +118,8 @@ class Library:
         reservation = await self.reserve(owner, course, request_id, upload)
         async with scoped(self.pool, owner) as conn:
             await self.course(conn, course, lock=True, active=True)
+            if not await one(conn, f"select 1 where %s in ({VISIBLE})", (course,)):
+                raise AppError(409, "file_removed", "This upload was removed.")
             row = await self.material(conn, course, reservation["id"])
             if row is None or row["status"] == "deleting":
                 raise AppError(409, "file_removed", "This upload was removed. Select the file to start a new upload.")
@@ -127,12 +139,16 @@ class Library:
             raise AppError(503, "upload_pending", "Storage could not confirm the upload. Retry with the same file or remove the pending entry.")
         return row
 
-    async def download(self, owner: UUID, token: str, course: UUID, material: UUID):
+    async def downloadable(self, owner: UUID, course: UUID, material: UUID):
         async with scoped(self.pool, owner) as conn:
-            await self.course(conn, course, active=True)
-            row = await self.material(conn, course, material)
-            if row is None or row["status"] != "uploaded":
+            row = await one(conn, f"""select m.* from public.materials m
+                where m.id = %s and m.course_id = %s and {LIVE_MATERIAL}""", (material, course))
+            if not row:
                 raise missing_file()
+            return row
+
+    async def download(self, owner: UUID, token: str, course: UUID, material: UUID):
+        row = await self.downloadable(owner, course, material)
         return await self.storage.signed_download(token, row["object_key"], row["display_name"])
 
     async def touch_course(self, conn: AsyncConnection, course: UUID) -> None:
@@ -141,43 +157,82 @@ class Library:
     async def remove_object(self, conn: AsyncConnection, row: dict) -> None:
         key = row["object_key"]
         try:
-            await self.storage.remove(key)
-        except StorageError:
-            raise AppError(503, "cleanup_pending", "Storage cleanup is pending. Retry deletion to finish.") from None
-        await conn.execute("insert into ai_buddy_private.storage_cleanup (object_key) values (%s) on conflict do nothing",
-                           (key,))
+            async with asyncio.timeout(8):
+                await self.storage.remove(key)
+        except (StorageError, TimeoutError):
+            raise AppError(503, "cleanup_pending", "Storage cleanup is pending. Retry permanent deletion.") from None
         await conn.execute("delete from public.materials where id = %s", (row["id"],))
 
     async def delete_file(self, owner: UUID, course: UUID, material: UUID) -> None:
         async with scoped(self.pool, owner) as conn:
-            await self.course(conn, course, lock=True)
-            row = await self.material(conn, course, material)
-            if row is None:
-                raise missing_file()
-            await conn.execute("update public.materials set status = 'deleting' where id = %s", (material,))
+            await self.course(conn, course, lock=True, required=False)
+            await conn.execute("""update public.materials set status = 'deleting'
+                where id = %s and course_id = %s and status <> 'deleting'""", (material, course))
         async with scoped(self.pool, owner) as conn:
             await self.course(conn, course, lock=True, required=False)
-            row = await self.material(conn, course, material)
+            row = await one(conn, """select * from public.materials
+                where id = %s and course_id = %s and status = 'deleting' for update""", (material, course))
             if row is not None:
                 await self.remove_object(conn, row)
                 await self.touch_course(conn, course)
 
-    async def delete_course(self, owner: UUID, course: UUID) -> None:
+    async def folder_manifest(self, owner, folder):
+        async with scoped(self.pool, owner) as conn:
+            files = await many(conn, f"""with recursive tree(id) as (
+                select id from public.courses where id = %s and id in ({VISIBLE})
+                union all select c.id from public.courses c join tree t on c.parent_id = t.id
+            ) select m.id, m.display_name from public.materials m
+                where coalesce(m.library_folder_id,m.course_id) in (select id from tree)
+                   or m.removal_root = %s order by m.display_name,m.id limit 501""", (folder, folder))
+            if len(files) > 500:
+                raise AppError(422, "folder_delete_limit", "Remove smaller subfolders or files first. A folder deletion can confirm up to 500 files.")
+            return files
+
+    async def delete_course(self, owner: UUID, course: UUID, *, legacy=False,
+                            expected: list[UUID] | None = None) -> bool:
         async with scoped(self.pool, owner) as conn:
             await conn.execute("select ai_buddy_private.lock_library_tree(%s)", (owner,))
-            await self.course(conn, course, lock=True)
-            if await one(conn, """select 1 where exists (select 1 from public.courses where parent_id = %s)
-                or exists (select 1 from public.materials where library_folder_id = %s
-                           or (course_id = %s and library_folder_id is not null))""", (course, course, course)):
-                raise AppError(409, "folder_delete_conflict", "Move this folder to Trash to keep its related material.")
-            await conn.execute("update public.courses set status = 'deleting' where id = %s", (course,))
-            await conn.execute("update public.materials set status = 'deleting' where course_id = %s", (course,))
-        while True:
+            root = await one(conn, "select * from public.courses where id = %s for update", (course,))
+            if not root or root["library_removed"] and root["removal_root"] is None:
+                return True
+            if root["trashed_at"] and not legacy and root["removal_root"] is None:
+                raise AppError(404, "folder_not_found", "This folder could not be found.")
+            if root["removal_root"] and root["removal_root"] != course:
+                raise AppError(409, "cleanup_pending", "Resume deletion from the parent folder.")
+            if not root["removal_root"]:
+                subtree = await many(conn, """with recursive tree(id) as (
+                    select %s::uuid union all select c.id from public.courses c join tree t on c.parent_id = t.id
+                ) select c.id from public.courses c where c.id in (select id from tree)
+                  and not c.library_removed order by c.id for update""", (course,))
+                ids = [item["id"] for item in subtree]
+                if expected is not None:
+                    actual = await many(conn, """select id from public.materials
+                        where coalesce(library_folder_id,course_id) = any(%s::uuid[])""", (ids,))
+                    if set(expected) != {item["id"] for item in actual}:
+                        raise AppError(409, "folder_contents_changed", "Folder contents changed. Review them before confirming again.")
+                await conn.execute("""update public.courses set library_removed = true, removal_root = %s
+                    where id = any(%s::uuid[])""", (course, ids))
+                await conn.execute("""update public.materials set status = 'deleting', removal_root = %s
+                    where coalesce(library_folder_id, course_id) = any(%s::uuid[])""", (course, ids))
+        for _ in range(3):
             async with scoped(self.pool, owner) as conn:
-                if not await self.course(conn, course, lock=True, required=False):
-                    return
-                row = await one(conn, "select * from public.materials where course_id = %s order by id limit 1", (course,))
+                await conn.execute("select ai_buddy_private.lock_library_tree(%s)", (owner,))
+                row = await one(conn, """select * from public.materials where removal_root = %s
+                    order by id limit 1 for update""", (course,))
                 if row is None:
-                    await conn.execute("delete from public.courses where id = %s", (course,))
-                    return
+                    removed = await many(conn, """update public.courses
+                        set removal_root = null, trashed_at = null, status = 'active', parent_id = null
+                        where removal_root = %s returning id""", (course,))
+                    await conn.execute("""delete from public.courses c where c.id = any(%s::uuid[])
+                        and not exists (select 1 from public.courses child where child.parent_id = c.id)
+                        and not exists (select 1 from public.materials m where c.id in (m.course_id, m.library_folder_id))
+                        and not exists (select 1 from ai_buddy_private.learning_notes n where n.course_id = c.id)
+                        and not exists (select 1 from ai_buddy_private.learning_topics t where t.course_id = c.id)
+                        and not exists (select 1 from ai_buddy_private.learning_jobs j where j.course_id = c.id)
+                        and not exists (select 1 from ai_buddy_private.learning_quizzes q where q.course_id = c.id)
+                        and not exists (select 1 from ai_buddy_private.learning_decks d where d.course_id = c.id)
+                        and not exists (select 1 from ai_buddy_private.tutor_conversations t where t.course_id = c.id)
+                    """, ([item["id"] for item in removed],))
+                    return True
                 await self.remove_object(conn, row)
+        return False

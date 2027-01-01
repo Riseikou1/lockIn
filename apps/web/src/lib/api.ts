@@ -1,7 +1,8 @@
 'use client';
 
+import { serviceError } from './api-errors';
 import { browserAuth } from './auth-browser';
-import { apiOrigin, authUrl } from './env';
+import { apiOrigin } from './env';
 
 import type { Processing } from "./knowledge";
 
@@ -39,6 +40,7 @@ export class ApiError extends Error {
 }
 
 export function errorText(error: unknown) {
+  if (typeof document !== 'undefined' && document.documentElement.lang === 'ko') return serviceError(error instanceof ApiError ? error.code : undefined);
   return error instanceof ApiError ? error.message : 'The request could not be completed. Check your connection and try again.';
 }
 
@@ -89,23 +91,25 @@ export async function uploadFile(courseId: string, id: string, file: File, progr
   });
 }
 
-export async function materialUrl(courseId: string, materialId: string, signal?: AbortSignal) {
-  const { url } = await api<{ url: string; expires_in: number }>(`/courses/${courseId}/files/${materialId}/download`, { method: 'POST', signal });
-  const target = new URL(url);
-  if (target.origin !== authUrl || !target.pathname.startsWith('/storage/v1/object/sign/course-materials/')) {
-    throw new ApiError(503, 'invalid_download', 'The download link could not be verified.');
-  }
-  return target;
+export async function materialContent(courseId: string, materialId: string, signal?: AbortSignal) {
+  const token = await accessToken();
+  const response = await fetch(`${apiOrigin}/v1/courses/${courseId}/files/${materialId}/content`, {
+    headers: { Authorization: `Bearer ${token}` }, signal, cache: 'no-store',
+  });
+  if (!response.ok) throw apiError(response.status, await response.json().catch(() => null));
+  return response;
 }
 
-export async function downloadFile(courseId: string, materialId: string) {
-  const target = await materialUrl(courseId, materialId);
+export async function downloadFile(courseId: string, materialId: string, name = 'document') {
+  const response = await materialContent(courseId, materialId);
+  const url = URL.createObjectURL(await response.blob());
   const link = document.createElement('a');
-  link.href = target.href;
-  link.referrerPolicy = 'no-referrer';
+  link.href = url;
+  link.download = name;
   document.body.append(link);
   link.click();
   link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function formatSize(bytes: number) {
@@ -115,5 +119,40 @@ export function formatSize(bytes: number) {
 }
 
 export function formatDate(value: string) {
-  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date(value));
+  return new Intl.DateTimeFormat(typeof document === 'undefined' ? undefined : document.documentElement.lang, { dateStyle: 'medium' }).format(new Date(value));
+}
+
+export async function apiStream(path: string, payload: object, signal: AbortSignal,
+  receive: (event: Record<string, unknown>) => void) {
+  const token = await accessToken();
+  const response = await fetch(`${apiOrigin}/v1${path}`, {
+    method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload), signal, cache: 'no-store',
+  });
+  if (!response.ok) throw apiError(response.status, await response.json().catch(() => null));
+  if (response.headers.get('content-type')?.includes('application/json')) {
+    receive({ type: 'turn', turn: await response.json() });
+    return;
+  }
+  if (!response.body) throw new ApiError(503, 'stream_unavailable', 'The stream is unavailable.');
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let partial = '';
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      partial += value;
+      const lines = partial.split('\n');
+      partial = lines.pop() ?? '';
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const event = JSON.parse(line) as Record<string, unknown>;
+        if (event.type === 'error') throw apiError(422, { error: event });
+        receive(event);
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
 }

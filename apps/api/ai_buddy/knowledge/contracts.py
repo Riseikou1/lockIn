@@ -45,11 +45,12 @@ class Evidence(BaseModel):
 
 
 class ProviderSettings(BaseModel):
-    provider: Literal["disabled", "openai", "offline"]
+    provider: Literal["disabled", "openai", "anthropic", "gemini", "offline"]
     allow_openai: bool
-    embedding_model: str | None
+    embedding_model: str | None = None
     can_embed: bool
     can_tutor: bool
+    model: str | None = None
 
 
 class ExternalConsent(Payload):

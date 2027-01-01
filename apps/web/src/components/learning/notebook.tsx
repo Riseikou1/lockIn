@@ -1,5 +1,7 @@
 'use client';
 
+import { useLocale } from '@/lib/locale';
+
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { JSONContent } from '@tiptap/react';
 import { BookOpen, Download, Paperclip, Plus, Search, Sparkles } from 'lucide-react';
@@ -29,6 +31,7 @@ function loadJournal(key: string, note: Note): Journal {
 export function Notebook({ base, courseId, selected, files, onSelect, onGenerate }: {
   base: string; courseId: string; selected?: string; files: Material[]; onSelect: (id?: string) => void; onGenerate: () => void;
 }) {
+  const { t } = useLocale();
   const [term, setTerm] = useState('');
   const [filter, setFilter] = useState('');
   const [offset, setOffset] = useState(0);
@@ -48,23 +51,23 @@ export function Notebook({ base, courseId, selected, files, onSelect, onGenerate
 
   return <section aria-labelledby="notebook-heading">
     <div className="learning-heading">
-      <h2 id="notebook-heading">Notebook</h2>
+      <h2 id="notebook-heading">{t('Notebook', '노트')}</h2>
       <div className="learning-actions">
-        <Button variant="secondary" onClick={onGenerate}><Sparkles size={16} aria-hidden /> Generate notes</Button>
-        <Button disabled={busy} onClick={() => void create()}><Plus size={16} aria-hidden /> New note</Button>
+        <Button variant="secondary" onClick={onGenerate}><Sparkles size={16} aria-hidden /> {t('Generate notes', '노트 생성')}</Button>
+        <Button disabled={busy} onClick={() => void create()}><Plus size={16} aria-hidden /> {t('New note', '새 노트')}</Button>
       </div>
     </div>
     <LearningError message={error} />
     <div className="notebook-layout">
-      <aside className="note-shelf" aria-label="Course notes">
+      <aside className="note-shelf" aria-label={t('Course notes', '폴더 노트')}>
         <form className="note-search" onSubmit={(event) => { event.preventDefault(); setFilter(term.trim()); setOffset(0); }}>
-          <Input aria-label="Search notes" type="search" maxLength={120} placeholder="Search notes" value={term}
+          <Input aria-label={t('Search notes', '노트 검색')} type="search" maxLength={120} placeholder={t('Search notes', '노트 검색')} value={term}
             onChange={(event) => setTerm(event.currentTarget.value)} />
-          <Button type="submit" size="icon" variant="secondary" aria-label="Find notes"><Search size={17} aria-hidden /></Button>
+          <Button type="submit" size="icon" variant="secondary" aria-label={t('Find notes', '노트 찾기')}><Search size={17} aria-hidden /></Button>
         </form>
         {notes.error && <ErrorState message={notes.error} onRetry={notes.refresh} />}
         {!notes.data && notes.loading && <Skeleton />}
-        {notes.data?.length === 0 && <p className="knowledge-muted">{filter ? 'No matching notes.' : 'Your notes will appear here.'}</p>}
+        {notes.data?.length === 0 && <p className="knowledge-muted">{filter ? t('No matching notes.', '일치하는 노트가 없습니다.') : t('Your notes will appear here.', '저장한 노트가 여기에 표시됩니다.')}</p>}
         <ul className="note-list">
           {notes.data?.map((note) => <li key={note.id}>
             <button type="button" aria-current={selected === note.id ? 'true' : undefined}
@@ -72,13 +75,13 @@ export function Notebook({ base, courseId, selected, files, onSelect, onGenerate
           </li>)}
         </ul>
         <div className="learning-actions">
-          {offset > 0 && <Button size="small" variant="ghost" onClick={() => setOffset(offset - 100)}>Previous notes</Button>}
-          {notes.data?.length === 100 && <Button size="small" variant="ghost" onClick={() => setOffset(offset + 100)}>More notes</Button>}
+          {offset > 0 && <Button size="small" variant="ghost" onClick={() => setOffset(offset - 100)}>{t('Previous notes', '이전 노트')}</Button>}
+          {notes.data?.length === 100 && <Button size="small" variant="ghost" onClick={() => setOffset(offset + 100)}>{t('More notes', '노트 더 보기')}</Button>}
         </div>
       </aside>
       <div className="notebook-page">
         {selected ? <OpenNote key={selected} base={base} courseId={courseId} id={selected} files={files} onSelect={onSelect} onSaved={notes.refresh} />
-          : <EmptyState icon={BookOpen} title="Open a note" description="Choose a note, start a blank page, or generate a draft from course materials." />}
+          : <EmptyState icon={BookOpen} title={t('Open a note', '노트 열기')} description={t('Choose a note, start a blank page, or generate a draft from course materials.', '노트를 열거나 빈 노트를 만들거나 자료로 초안을 생성하세요.')} />}
       </div>
     </div>
   </section>;
@@ -105,6 +108,7 @@ function SavedEditor({ initial, courseId, base, path, files, onSaved, onSelect, 
   initial: Note; courseId: string; base: string; path: string; files: Material[]; onSaved: () => void;
   onSelect: (id?: string) => void; onReload: () => void;
 }) {
+  const { t } = useLocale();
   const key = `lockin-note-journal:${initial.id}`;
   const [recovered] = useState(() => loadJournal(key, initial));
   const journal = useRef(recovered);
@@ -208,37 +212,37 @@ function SavedEditor({ initial, courseId, base, path, files, onSaved, onSelect, 
 
   return <article className="note-editor-panel">
     <div className="note-editor-head">
-      <Input aria-label="Note title" value={title} maxLength={120} onChange={(event) => {
+      <Input aria-label={t('Note title', '노트 제목')} value={title} maxLength={120} onChange={(event) => {
         setTitle(event.currentTarget.value); edit({ title: event.currentTarget.value });
       }} />
       <div className="learning-actions">
         <span role="status" className="note-save-status">{{
-          saved: 'Saved', waiting: 'Unsaved changes', saving: 'Saving…', failed: 'Save failed', conflict: 'Editing conflict',
+          saved: t('Saved', '저장됨'), waiting: t('Unsaved changes', '저장되지 않은 변경 사항'), saving: t('Saving…', '저장 중…'), failed: t('Save failed', '저장 실패'), conflict: t('Editing conflict', '수정 충돌'),
         }[status]}</span>
-        <Button size="small" variant="ghost" disabled={busy} onClick={() => void copy()}>Duplicate</Button>
+        <Button size="small" variant="ghost" disabled={busy} onClick={() => void copy()}>{t('Duplicate', '복제')}</Button>
         <Button size="small" variant="ghost" onClick={() => downloadMarkdown({ ...journal.current.latest, citations })}>
           <Download size={15} aria-hidden /> Markdown
         </Button>
         <Button size="small" variant="ghost" className="danger-text" disabled={status !== 'saved' || busy}
-          onClick={() => setDeleting(true)}>Delete note</Button>
+          onClick={() => setDeleting(true)}>{t('Delete note', '노트 삭제')}</Button>
       </div>
     </div>
     <LearningError message={error} />
-    {journalFailed && <p className="knowledge-muted">This browser cannot keep a recovery draft across reloads.</p>}
-    {status === 'failed' && <Button variant="secondary" size="small" onClick={() => void flush()}>Retry save</Button>}
+    {journalFailed && <p className="knowledge-muted">{t('This browser cannot keep a recovery draft across reloads.', '이 브라우저에는 복구용 초안을 저장할 수 없습니다.')}</p>}
+    {status === 'failed' && <Button variant="secondary" size="small" onClick={() => void flush()}>{t('Retry save', '저장 재시도')}</Button>}
     {status === 'conflict' && <div className="learning-actions">
-      <Button variant="secondary" size="small" disabled={busy} onClick={() => void copy(true)}>Save my edits as a copy</Button>
+      <Button variant="secondary" size="small" disabled={busy} onClick={() => void copy(true)}>{t('Save my edits as a copy', '수정 내용을 복사본으로 저장')}</Button>
       <Button variant="ghost" size="small" disabled={busy} onClick={() => {
-        if (window.confirm('Discard the edits in this tab and open the latest saved note?')) {
+        if (window.confirm(t('Discard the edits in this tab and open the latest saved note?', '이 탭의 수정 내용을 삭제하고 최신 노트를 열까요?'))) {
           persist({ ...journal.current, dirty: false });
           onReload();
         }
-      }}>Discard local edits</Button>
+      }}>{t('Discard local edits', '이 기기의 수정 내용 삭제')}</Button>
     </div>}
     <RichEditor initial={recovered.latest.document} onChange={(document: JSONContent) => edit({ document })} />
-    <Citations courseId={courseId} citations={citations} title="Notebook citations" />
+    <Citations courseId={courseId} citations={citations} title={t('Notebook citations', '노트의 참고 자료')} />
     <NoteAttachments path={path} files={files} courseId={courseId} />
-    {deleting && <DeleteModal title="Delete note?" description="This permanently removes the note and its saved revisions."
+    {deleting && <DeleteModal title={t('Delete note?', '노트를 삭제할까요?')} description={t('This permanently removes the note and its saved revisions.', '노트와 저장된 수정 기록을 영구 삭제합니다.')}
       onClose={() => setDeleting(false)} onSettled={onSaved} action={async () => {
         await api(`${path}?revision=${journal.current.revision}`, { method: 'DELETE' });
         persist({ ...journal.current, dirty: false });
@@ -250,6 +254,7 @@ function SavedEditor({ initial, courseId, base, path, files, onSaved, onSelect, 
 interface Attachment { id: string; display_name: string }
 
 function NoteAttachments({ path, files, courseId }: { path: string; files: Material[]; courseId: string }) {
+  const { t } = useLocale();
   const endpoint = `${path}/attachments`;
   const attached = useResource<Attachment[]>(endpoint);
   const [material, setMaterial] = useState('');
@@ -270,28 +275,28 @@ function NoteAttachments({ path, files, courseId }: { path: string; files: Mater
   }
 
   return <details className="note-attachments">
-    <summary><Paperclip size={16} aria-hidden /> Attachments</summary>
+    <summary><Paperclip size={16} aria-hidden /> {t('Attachments', '첨부 파일')}</summary>
     <LearningError message={error} />
     {attached.error && <ErrorState message={attached.error} onRetry={attached.refresh} />}
-    <ul className="learning-list" aria-label="Note attachments">
+    <ul className="learning-list" aria-label={t('Note attachments', '노트 첨부 파일')}>
       {attached.data?.filter((item) => available.has(item.id)).map((item) => <li key={item.id} className="learning-row">
-        <button className="text-link" type="button" onClick={() => void downloadFile(courseId, item.id)
+        <button className="text-link" type="button" onClick={() => void downloadFile(courseId, item.id, item.display_name)
           .catch((cause: unknown) => setError(errorText(cause)))}>{item.display_name}</button>
         <Button variant="ghost" size="small" disabled={busy} aria-label={`Detach ${item.display_name}`}
-          onClick={() => void change(item.id, true)}>Detach</Button>
+          onClick={() => void change(item.id, true)}>{t('Detach', '첨부 해제')}</Button>
       </li>)}
     </ul>
     {attached.data && options.length > 0 && <form className="learning-actions" onSubmit={(event) => {
       event.preventDefault();
       if (material) void change(material);
     }}>
-      <select className="knowledge-select" aria-label="Course material to attach" value={material}
+      <select className="knowledge-select" aria-label={t('Course material to attach', '첨부할 학습 자료')} value={material}
         onChange={(event) => setMaterial(event.currentTarget.value)}>
-        <option value="">Choose a course material</option>
+        <option value="">{t('Choose a course material', '학습 자료 선택')}</option>
         {options.map((file) => <option key={file.id} value={file.id}>{file.display_name}</option>)}
       </select>
-      <Button type="submit" size="small" variant="secondary" disabled={busy || !material}>Attach material</Button>
+      <Button type="submit" size="small" variant="secondary" disabled={busy || !material}>{t('Attach material', '자료 첨부')}</Button>
     </form>}
-    {attached.data && !options.length && !attached.data.length && <p className="knowledge-muted">Upload a course material to attach it here.</p>}
+    {attached.data && !options.length && !attached.data.length && <p className="knowledge-muted">{t('Upload a course material to attach it here.', '여기에 첨부할 자료를 먼저 업로드하세요.')}</p>}
   </details>;
 }

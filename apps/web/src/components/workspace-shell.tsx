@@ -2,28 +2,23 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { BookOpen, ChartNoAxesCombined, ClipboardCheck, Folder, House, Languages, Layers, Menu, MessageCircle,
-  NotebookPen, Settings2, ShieldCheck, Trash2 } from 'lucide-react';
+import { BookOpen, Folder, House, Languages, Menu, MessageCircle, Settings2 } from 'lucide-react';
 import { useLocale } from '@/lib/locale';
 import { Brand } from './brand';
 
 const links = [
   { href: '/workspace', name: 'Home', ko: '홈', icon: House },
   { href: '/workspace/courses', name: 'My Library', ko: '내 자료실', icon: Folder },
-  { href: '/workspace/notes', name: 'Notes', ko: '노트', icon: NotebookPen },
-  { href: '/workspace/practice', name: 'Quizzes and Practice', ko: '퀴즈 및 연습', icon: ClipboardCheck },
-  { href: '/workspace/flashcards', name: 'Flashcards', ko: '플래시카드', icon: Layers },
-  { href: '/workspace/mistakes', name: 'Mistake Notebook', ko: '오답 노트', icon: BookOpen },
-  { href: '/workspace/tutor', name: 'AI Tutor', ko: 'AI 튜터', icon: MessageCircle },
-  { href: '/workspace/progress', name: 'Study Progress', ko: '학습 진도', icon: ChartNoAxesCombined },
-  { href: '/workspace/trash', name: 'Trash', ko: '휴지통', icon: Trash2 },
+  { href: '/workspace/chat', name: 'AI Chat', ko: 'AI 채팅', icon: MessageCircle },
+  { href: '/workspace/study', name: 'Study Tools', ko: '학습 도구', icon: BookOpen },
   { href: '/workspace/settings', name: 'Settings', ko: '설정', icon: Settings2 },
 ];
 
 export function WorkspaceShell({ email, children }: Readonly<{ email: string | null; children: React.ReactNode }>) {
   const pathname = usePathname();
   const { language, select, t } = useLocale();
-  const current = links.findLast(({ href }) => pathname === href || pathname.startsWith(`${href}/`)) ?? links[0];
+  const activePath = /^\/workspace\/(notes|practice|flashcards|mistakes|progress)(\/|$)/.test(pathname) ? '/workspace/study' : pathname;
+  const current = links.findLast(({ href }) => activePath === href || activePath.startsWith(`${href}/`)) ?? links[0];
   const initial = email?.trim()[0]?.toUpperCase() ?? 'A';
   return <div className="workspace-shell">
     <aside className="workspace-sidebar">
@@ -33,7 +28,7 @@ export function WorkspaceShell({ email, children }: Readonly<{ email: string | n
           <Icon size={18} strokeWidth={1.75} aria-hidden /><span>{t(name, ko)}</span>
         </Link>)}
       </nav>
-      <div className="sidebar-foot"><ShieldCheck size={17} aria-hidden /> {t('Private workspace', '비공개 학습 공간')}</div>
+
     </aside>
     <div className="workspace-body">
       <header className="workspace-topbar">

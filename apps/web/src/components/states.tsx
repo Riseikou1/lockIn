@@ -1,3 +1,5 @@
+'use client';
+
 import Link from 'next/link';
 import type { LucideIcon } from 'lucide-react';
 import { AlertCircle } from 'lucide-react';
@@ -24,7 +26,8 @@ export function EmptyState({ icon: Icon, title, description, children }: Readonl
 }
 
 export function Skeleton({ lines = 3 }: { lines?: number }) {
-  return <div className="skeleton-wrap" role="status" aria-label="Loading workspace data">
+  const { t } = useLocale();
+  return <div className="skeleton-wrap" role="status" aria-label={t('Loading workspace data', '학습 공간을 불러오는 중')}>
     {Array.from({ length: lines }, (_, i) => <div key={i} className="skeleton" />)}
   </div>;
 }

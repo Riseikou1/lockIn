@@ -1,15 +1,39 @@
 'use client';
 
-import { MessageCircle } from 'lucide-react';
+import Link from 'next/link';
+import { ArrowLeft, LockKeyhole, MessageCircle } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useState, type FormEvent } from 'react';
 import { browserAuth } from '@/lib/auth-browser';
 import { siteOrigin } from '@/lib/env';
 import { useLocale } from '@/lib/locale';
+import { Brand } from '@/components/brand';
+import { PublicControls } from '@/components/public-controls';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 
-export function SignInForm({ localEmail }: { localEmail: boolean }) {
+export function SignInSurface({ error, configured, localEmail }: { error?: string; configured: boolean; localEmail: boolean }) {
+  const { t } = useLocale();
+  return <div className="public-page sign-in-page">
+    <header className="public-header public-width"><Brand /><div className="public-actions"><PublicControls />
+      <Link href="/" className="public-nav-link"><ArrowLeft size={16} aria-hidden /> {t('Back to home', '홈으로 돌아가기')}</Link>
+    </div></header>
+    <main id="main-content" className="public-width sign-in-layout">
+      <section className="sign-in-card" aria-labelledby="sign-in-heading">
+        <Brand />
+        <h1 id="sign-in-heading">{t('Sign in to LockIn', 'LockIn 로그인')}</h1>
+        <p>{t('Open your study workspace.', '나만의 학습 공간을 열어보세요.')}</p>
+        {error === 'callback' && <p role="alert" className="error-box">{t('Sign-in could not be completed. Try again.', '로그인에 실패했습니다. 다시 시도하세요.')}</p>}
+        {error === 'unavailable' && <p role="alert" className="error-box">{t('Sign-in is temporarily unavailable.', '로그인 서비스를 일시적으로 사용할 수 없습니다.')}</p>}
+        {configured ? <SignInForm localEmail={localEmail} /> : <p role="alert" className="error-box">
+          {t('Sign-in needs the web environment settings.', '로그인에 웹 환경 설정이 필요합니다.')}</p>}
+        <p className="sign-in-privacy"><LockKeyhole size={15} aria-hidden /> {t('Your files stay private.', '파일은 비공개로 저장됩니다.')}</p>
+      </section>
+    </main>
+  </div>;
+}
+
+function SignInForm({ localEmail }: { localEmail: boolean }) {
   const { t } = useLocale();
   const router = useRouter();
   const [busy, setBusy] = useState(false);

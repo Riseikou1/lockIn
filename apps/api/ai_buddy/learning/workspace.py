@@ -73,6 +73,10 @@ async def decorate_refs(conn, course, rows):
 
 
 async def current_refs(conn, course, refs):
+    if refs:
+        material_ids = list({UUID(ref["material_id"]) for ref in refs})
+        await conn.execute("""select id from public.materials where id = any(%s::uuid[])
+            order by id for share""", (material_ids,))
     if not refs or not all(ref["available"] for ref in await live_refs(conn, course, refs)):
         raise AppError(409, "sources_changed", "A supporting source has changed. Generate a new draft from current sources.")
 

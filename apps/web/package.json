@@ -12,7 +12,6 @@
   },
   "dependencies": {
     "@fontsource-variable/dm-sans": "6.0.2",
-    "@fontsource/instrument-serif": "6.0.1",
     "@radix-ui/react-slot": "1.5.6",
     "@supabase/ssr": "0.12.7",
     "@supabase/supabase-js": "2.121.0",
@@ -32,6 +31,11 @@
     "pdf-lib": "1.17.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
+    "react-markdown": "10.1.0",
+    "rehype-highlight": "7.0.2",
+    "rehype-katex": "7.0.1",
+    "remark-gfm": "4.0.1",
+    "remark-math": "6.0.0",
     "tailwind-merge": "3.7.3"
   },
   "devDependencies": {

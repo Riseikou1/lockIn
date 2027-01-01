@@ -1,11 +1,11 @@
 'use client';
 
 import Link from 'next/link';
-import { ChevronRight, Folder } from 'lucide-react';
+import { BookOpen, ChevronRight, Folder } from 'lucide-react';
 import type { Course } from '@/lib/api';
 import { useLocale } from '@/lib/locale';
 import { useResource } from '@/lib/use-resource';
-import { folderHref, StudyActivity, TrashWorkspace } from './library-workspace';
+import { folderHref, StudyActivity } from './library-workspace';
 import { ErrorState, Skeleton } from './states';
 import { StudyPlan } from './learning/study-plan';
 
@@ -14,12 +14,18 @@ const sections = {
   practice: ['Quizzes and Practice', '퀴즈 및 연습', 'practice'],
   flashcards: ['Flashcards', '플래시카드', 'practice&view=cards'],
   mistakes: ['Mistake Notebook', '오답 노트', 'mistakes'],
-  tutor: ['AI Tutor', 'AI 튜터', 'tutor'],
   progress: ['Study Progress', '학습 진도', 'progress'],
 } as const;
 
-export function StudyIndex({ section }: { section: keyof typeof sections | 'trash' }) {
-  if (section === 'trash') return <TrashWorkspace />;
+export function StudyIndex({ section }: { section: keyof typeof sections | 'study' }) {
+  const { t } = useLocale();
+  if (section === 'study') return <>
+    <div className="page-title"><h1>{t('Study tools', '학습 도구')}</h1></div>
+    <ul className="workspace-list">{Object.entries(sections).map(([href, [en, ko]]) => <li key={href}>
+      <Link href={`/workspace/${href}`}><span className="file-icon"><BookOpen size={18} aria-hidden /></span>
+        <strong>{t(en, ko)}</strong><ChevronRight size={17} aria-hidden /></Link>
+    </li>)}</ul>
+  </>;
   return <StudyResources section={section} />;
 }
 

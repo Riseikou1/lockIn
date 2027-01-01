@@ -5,7 +5,7 @@ import type { JSONContent } from '@tiptap/react';
 import { Sparkles } from 'lucide-react';
 import { api, errorText, formatDate, type Material } from '@/lib/api';
 import { issueText, type KnowledgeConfig } from '@/lib/knowledge';
-import { jobProblem, jobsLabels, questionLabels, type GenerateFrom, type Job, type Note, type NoteSummary, type QuestionKind, type Topic } from '@/lib/learning';
+import { jobProblem, jobLabel, questionLabel, questionLabels, type GenerateFrom, type Job, type Note, type NoteSummary, type QuestionKind, type Topic } from '@/lib/learning';
 import { useResource } from '@/lib/use-resource';
 import { useLocale } from '@/lib/locale';
 import { Dialog } from '../dialog';
@@ -26,17 +26,18 @@ export function GenerateDialog({ base, files, topics, from, onClose, onJob }: {
   const [objectives, setObjectives] = useState<string[]>([]);
   const [types, setTypes] = useState<QuestionKind[]>(questionTypes);
   const [busy, setBusy] = useState(false);
+  const [consent, setConsent] = useState(false);
   const [error, setError] = useState('');
   const retry = useRef<{ signature: string; id: string } | undefined>(undefined);
   const config = useResource<KnowledgeConfig>(base.replace(/\/learning$/, '/knowledge/config'));
   const ready = files.filter((file) => file.status === 'uploaded' && file.processing?.has_preview);
   const kind = from.kind;
-  return <Dialog title={labels[kind]} onClose={onClose} busy={busy}>
+  return <Dialog title={t(labels[kind], { notes: '노트 생성', quiz: '퀴즈 생성', cards: '플래시카드 생성', topics: '주제 추출' }[kind])} onClose={onClose} busy={busy}>
     <form className="editor-form" onSubmit={async (event) => {
       event.preventDefault();
       const fields = new FormData(event.currentTarget);
       const body = {
-        kind, source_ids: sources, topic_ids: selectedTopics.filter((id) =>
+        kind, consent, provider: config.data?.provider, model: config.data?.model, source_ids: sources, topic_ids: selectedTopics.filter((id) =>
           !topics.find((topic) => topic.id === id)?.objectives.some((objective) => objectives.includes(objective.id))),
         objective_ids: objectives,
         language: String(fields.get('language')), instructions: String(fields.get('instructions') ?? ''),
@@ -55,21 +56,19 @@ export function GenerateDialog({ base, files, topics, from, onClose, onJob }: {
       finally { setBusy(false); }
     }}>
       {config.error && <LearningError message={config.error} />}
-      {config.data && !config.data.can_tutor && <p className="knowledge-muted">{config.data.provider === 'openai'
-        ? 'Enable external AI for this course in AI Tutor to generate study content.'
-        : 'Course AI is unavailable in this workspace.'}</p>}
-      {ready.length === 0 && <p className="knowledge-muted">Process a course material before generating study content.</p>}
+      {config.data && !config.data.can_tutor && <p className="knowledge-muted">{t('Connect an AI provider in Settings to generate study content.', '학습 자료를 생성하려면 설정에서 AI 제공자를 연결하세요.')}</p>}
+      {ready.length === 0 && <p className="knowledge-muted">{t('Process a course material before generating study content.', '학습 자료를 생성하기 전에 원본 파일을 처리하세요.')}</p>}
       <fieldset className="learning-fieldset">
-        <legend>Sources</legend>
+        <legend>{t('Sources', '참고 자료')}</legend>
         <label><input type="checkbox" checked={sources === null}
-          onChange={(event) => setSources(event.currentTarget.checked ? null : [])} /> {selectedTopics.length ? 'Use the selected topics’ sources' : 'Use all processed materials'}</label>
+          onChange={(event) => setSources(event.currentTarget.checked ? null : [])} /> {selectedTopics.length ? t('Use the selected topics’ sources', '선택한 주제의 자료 사용') : t('Use all processed materials', '처리된 모든 자료 사용')}</label>
         {sources !== null && <div className="learning-checkboxes">{ready.map((file) => <label key={file.id}>
           <input type="checkbox" checked={sources.includes(file.id)} onChange={(event) => setSources(event.currentTarget.checked
             ? [...sources, file.id].slice(0, 24) : sources.filter((id) => id !== file.id))} /> {file.display_name}
         </label>)}</div>}
       </fieldset>
       {kind !== 'topics' && topics.length > 0 && <fieldset className="learning-fieldset">
-        <legend>Topics and learning objectives</legend>
+        <legend>{t('Topics and learning objectives', '학습 주제와 목표')}</legend>
         <div className="learning-checkboxes">{topics.map((topic) => <div key={topic.id}>
           <label><input type="checkbox" checked={selectedTopics.includes(topic.id)}
             onChange={(event) => {
@@ -91,38 +90,40 @@ export function GenerateDialog({ base, files, topics, from, onClose, onJob }: {
       <label htmlFor="generation-language">{t('Output language', '생성 언어')}</label>
       <Input id="generation-language" name="language" required defaultValue={output === 'ko' ? 'Korean' : 'English'} maxLength={40} />
       {kind === 'notes' && <>
-        <label htmlFor="generation-mode">Study note format</label>
+        <label htmlFor="generation-mode">{t('Study note format', '학습 노트 형식')}</label>
         <select id="generation-mode" name="mode" className="field">
-          <option value="summary">Concise summary</option><option value="lecture">Detailed lecture notes</option>
-          <option value="revision">Exam revision notes</option><option value="concepts">Key concepts and definitions</option>
-          <option value="formulas">Formulas and equations</option>
+          <option value="summary">{t('Concise summary', '간단한 요약')}</option><option value="lecture">{t('Detailed lecture notes', '상세 강의 노트')}</option>
+          <option value="revision">{t('Exam revision notes', '시험 대비 노트')}</option><option value="concepts">{t('Key concepts and definitions', '핵심 개념과 정의')}</option>
+          <option value="formulas">{t('Formulas and equations', '공식 및 수식')}</option>
         </select>
-        <label htmlFor="generation-detail">Detail</label>
+        <label htmlFor="generation-detail">{t('Detail', '자세한 정도')}</label>
         <select id="generation-detail" name="detail" className="field" defaultValue="standard">
-          <option value="brief">Brief</option><option value="standard">Standard</option><option value="extended">Extended</option>
+          <option value="brief">{t('Brief', '간단히')}</option><option value="standard">{t('Standard', '표준')}</option><option value="extended">{t('Extended', '상세')}</option>
         </select>
       </>}
       {(kind === 'quiz' || kind === 'cards') && <>
-        <label htmlFor="generation-count">{kind === 'quiz' ? 'Number of questions' : 'Number of cards'}</label>
+        <label htmlFor="generation-count">{kind === 'quiz' ? t('Number of questions', '문항 수') : t('Number of cards', '카드 수')}</label>
         <Input id="generation-count" name="count" type="number" required min={5} max={20} defaultValue={5} />
       </>}
       {kind === 'quiz' && <>
-        <label htmlFor="generation-difficulty">Difficulty</label>
+        <label htmlFor="generation-difficulty">{t('Difficulty', '난이도')}</label>
         <select id="generation-difficulty" name="difficulty" className="field" defaultValue="intermediate">
-          <option value="beginner">Beginner</option><option value="intermediate">Intermediate</option><option value="advanced">Advanced</option>
+          <option value="beginner">{t('Beginner', '초급')}</option><option value="intermediate">{t('Intermediate', '중급')}</option><option value="advanced">{t('Advanced', '고급')}</option>
         </select>
-        <fieldset className="learning-fieldset"><legend>Question types</legend>
+        <fieldset className="learning-fieldset"><legend>{t('Question types', '문항 유형')}</legend>
           <div className="learning-checkboxes">
             {questionTypes.map((type) => <label key={type}><input type="checkbox" checked={types.includes(type)}
               onChange={(event) => setTypes(event.currentTarget.checked ? questionTypes.filter((item) => item === type || types.includes(item))
-                : types.filter((item) => item !== type))} /> {questionLabels[type]}</label>)}
+                : types.filter((item) => item !== type))} /> {questionLabel(type, t)}</label>)}
           </div>
         </fieldset>
       </>}
-      <label htmlFor="generation-instructions">Instructions <small>optional</small></label>
+      <label htmlFor="generation-instructions">{t('Instructions', '추가 요청')} <small>{t('optional', '선택 사항')}</small></label>
       <textarea id="generation-instructions" name="instructions" maxLength={1000} className="field field-textarea" />
       <LearningError message={error} />
-      <div className="dialog-actions"><Button type="submit" disabled={busy || !config.data?.can_tutor
+      <label><input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} /> {' '}
+        {t('Share study material with the selected AI provider', '선택한 AI 제공자에 학습 자료 공유')}{config.data?.model ? ` · ${config.data.model}` : ''}</label>
+      <div className="dialog-actions"><Button type="submit" disabled={busy || !consent || !config.data?.can_tutor
         || ready.length === 0 || sources?.length === 0 || kind === 'quiz' && types.length === 0}>
         {busy ? 'Starting…' : labels[kind]}
       </Button></div>
@@ -134,6 +135,7 @@ export function LearningJobs({ base, courseId, stamp, focus, onArtifact, onNote,
   base: string; courseId: string; stamp?: string; focus: number;
   onArtifact: (kind: 'quiz' | 'cards', id: string) => void; onNote: (id: string) => void; onTopics: () => void;
 }) {
+  const { t } = useLocale();
   const jobs = useResource<Job[]>(`${base}/jobs`);
   const refresh = jobs.refresh;
   const [open, setOpen] = useState(false);
@@ -151,13 +153,14 @@ export function LearningJobs({ base, courseId, stamp, focus, onArtifact, onNote,
   }, [pending, refresh]);
 
   async function action(job: Job, kind: 'cancel' | 'retry' | 'topics') {
+    if (kind === 'retry' && !window.confirm(t('Share the source material again to retry this request?', '이 요청을 다시 시도하기 위해 자료를 다시 공유할까요?'))) return;
     setBusy(job.id);
     setError('');
     try {
       const path = kind === 'topics' ? `${base}/topics/from-job/${job.id}`
         : `${base}/jobs/${job.id}${kind === 'retry' ? '/retry' : ''}`;
       await api(path, { method: kind === 'cancel' ? 'DELETE' : 'POST',
-        body: kind === 'retry' ? { request_id: crypto.randomUUID() } : undefined });
+        body: kind === 'retry' ? { request_id: crypto.randomUUID(), consent: true } : undefined });
       if (kind === 'topics') onTopics();
       refresh();
     } catch (cause) { setError(errorText(cause)); }
@@ -167,34 +170,34 @@ export function LearningJobs({ base, courseId, stamp, focus, onArtifact, onNote,
   return <div className="learning-jobs">
     <Button variant="ghost" size="small" aria-controls="learning-job-list" aria-expanded={expanded} onClick={() => {
       setOpen(!expanded); setOpenedFocus(focus); if (!expanded) refresh();
-    }}><Sparkles size={16} aria-hidden /> AI activity{pending ? ' · working' : ''}</Button>
-    {expanded && <section id="learning-job-list" aria-label="Learning jobs" className="learning-panel">
+    }}><Sparkles size={16} aria-hidden /> {t('AI activity', 'AI 작업')}{pending ? t(' · working', ' · 처리 중') : ''}</Button>
+    {expanded && <section id="learning-job-list" aria-label={t('Learning jobs', '학습 작업')} className="learning-panel">
       <LearningError message={error || jobs.error} />
-      {jobs.loading && !jobs.data && <p role="status">Loading AI activity…</p>}
-      {jobs.data?.length === 0 && <p className="knowledge-muted">Generation and grading requests will appear here.</p>}
+      {jobs.loading && !jobs.data && <p role="status">{t('Loading AI activity…', 'AI 작업을 불러오는 중…')}</p>}
+      {jobs.data?.length === 0 && <p className="knowledge-muted">{t('Generation and grading requests will appear here.', '생성 및 채점 요청이 여기에 표시됩니다.')}</p>}
       <ul className="learning-list">
         {jobs.data?.map((job) => <li key={job.id} className="learning-row">
-          <div><strong>{jobsLabels[job.kind]}</strong>
-            <p className="knowledge-muted">{formatDate(job.created_at)} · {job.status === 'pending' ? 'Working…' : job.status}</p>
+          <div><strong>{jobLabel(job.kind, t)}</strong>
+            <p className="knowledge-muted">{formatDate(job.created_at)} · {t(job.status === 'pending' ? 'Working…' : job.status, { pending: '처리 중…', complete: '완료', canceled: '취소됨', failed: '실패' }[job.status])}</p>
             {job.error_code && <p className="danger-text">{job.kind === 'grade' && job.error_code === 'provider_rejected_request'
               ? issueText(job.error_code) : jobProblem(job.error_code)}</p>}
           </div>
           <div className="learning-actions">
             {job.status === 'pending' && <Button variant="secondary" size="small" disabled={!!busy}
-              onClick={() => void action(job, 'cancel')}>Cancel {jobsLabels[job.kind].toLowerCase()}</Button>}
+              onClick={() => void action(job, 'cancel')}>{t(`Cancel ${jobLabel(job.kind, t).toLowerCase()}`, `${jobLabel(job.kind, t)} 취소`)}</Button>}
             {(job.status === 'failed' || job.status === 'canceled' || job.error_code === 'sources_changed') && job.kind !== 'grade' &&
-              <Button variant="secondary" size="small" disabled={!!busy} onClick={() => void action(job, 'retry')}>Retry generation</Button>}
-            {job.status === 'complete' && job.result?.draft && <Button size="small" onClick={() => setDraft(job)}>Open draft</Button>}
+              <Button variant="secondary" size="small" disabled={!!busy} onClick={() => void action(job, 'retry')}>{t('Retry generation', '생성 재시도')}</Button>}
+            {job.status === 'complete' && job.result?.draft && <Button size="small" onClick={() => setDraft(job)}>{t('Open draft', '초안 열기')}</Button>}
             {job.status === 'complete' && job.result?.draft && <Button size="small" variant="ghost" disabled={!!busy}
-              onClick={() => void action(job, 'cancel')}>Reject draft</Button>}
+              onClick={() => void action(job, 'cancel')}>{t('Reject draft', '초안 폐기')}</Button>}
             {job.status === 'complete' && job.result?.artifact_id && (job.kind === 'quiz' || job.kind === 'cards') &&
               <Button size="small" onClick={() => onArtifact(job.kind as 'quiz' | 'cards', job.result!.artifact_id!)}>
-                {job.kind === 'quiz' ? 'Open quiz' : 'Open deck'}</Button>}
+                {job.kind === 'quiz' ? t('Open quiz', '퀴즈 열기') : t('Open deck', '덱 열기')}</Button>}
             {job.status === 'complete' && job.result?.topics && <Button size="small" disabled={!!busy ||
               job.result.topics.some((topic) => topic.citations.some((ref) => !ref.available))}
-              onClick={() => void action(job, 'topics')}>Accept topics</Button>}
+              onClick={() => void action(job, 'topics')}>{t('Accept topics', '주제 추가')}</Button>}
           </div>
-          {job.result?.topics && <details className="job-proposals"><summary>Proposed topics</summary>
+          {job.result?.topics && <details className="job-proposals"><summary>{t('Proposed topics', '제안된 주제')}</summary>
             {job.result.topics.map((topic) => <div key={topic.name}><p><strong>{topic.name}</strong> · {topic.objectives.join(', ')}</p>
               <Citations courseId={courseId} citations={topic.citations} /></div>)}
           </details>}
@@ -209,6 +212,7 @@ export function LearningJobs({ base, courseId, stamp, focus, onArtifact, onNote,
 function DraftDialog({ base, courseId, job, onSaved, onClose }: {
   base: string; courseId: string; job: Job; onSaved: (id: string) => void; onClose: () => void;
 }) {
+  const { t } = useLocale();
   const draft = job.result!.draft!;
   const [title, setTitle] = useState(draft.title);
   const [document, setDocument] = useState<JSONContent>(draft.document);
@@ -238,16 +242,16 @@ function DraftDialog({ base, courseId, job, onSaved, onClose }: {
       } catch (cause) { setError(errorText(cause)); }
       finally { setBusy(false); }
     }}>
-      <label htmlFor="draft-title">Draft title</label>
+      <label htmlFor="draft-title">{t('Draft title', '초안 제목')}</label>
       <Input id="draft-title" required maxLength={120} value={title} onChange={(event) => setTitle(event.currentTarget.value)} />
-      <RichEditor initial={draft.document} label="Draft content" onChange={setDocument} />
+      <RichEditor initial={draft.document} label={t('Draft content', '초안 내용')} onChange={setDocument} />
       <Citations courseId={courseId} citations={draft.citations} />
-      <label htmlFor="draft-target">Save destination</label>
+      <label htmlFor="draft-target">{t('Save destination', '저장 위치')}</label>
       <select id="draft-target" className="field" value={target} onChange={(event) => setTarget(event.currentTarget.value)}>
-        <option value="">New note</option>{notes.data?.map((note) => <option key={note.id} value={note.id}>{note.title}</option>)}
+        <option value="">{t('New note', '새 노트')}</option>{notes.data?.map((note) => <option key={note.id} value={note.id}>{note.title}</option>)}
       </select>
       <LearningError message={error || notes.error} />
-      <div className="dialog-actions"><Button type="submit" disabled={busy}>{busy ? 'Saving…' : target ? 'Append to note' : 'Save draft as note'}</Button></div>
+      <div className="dialog-actions"><Button type="submit" disabled={busy}>{busy ? t('Saving…', '저장 중…') : target ? t('Append to note', '노트에 추가') : t('Save draft as note', '초안을 노트로 저장')}</Button></div>
     </form>
   </Dialog>;
 }

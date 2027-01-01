@@ -2,16 +2,12 @@ from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.routing import APIRoute
 
 from ..errors import AppError
 from ..models import Profile
-from .contracts import (
-    Conversation, DocumentPreview, Evidence, ExternalConsent, NewConversation,
-    ProviderSettings, Question, Turn,
-)
-
+from .contracts import Conversation, DocumentPreview, Evidence, ProviderSettings, Turn
 from .status import Processing
 
 
@@ -20,11 +16,11 @@ class SmallRequests(APIRoute):
         original = super().get_route_handler()
 
         async def handler(request: Request):
-            if request.method in {"POST", "PUT"} and self.body_field is not None:
+            if request.method in {"POST", "PUT", "PATCH"} and self.body_field is not None:
                 body = bytearray()
                 async for part in request.stream():
                     if len(body) + len(part) > 24 * 1024:
-                        raise AppError(413, "request_too_large", "The request exceeds the tutor input limit.")
+                        raise AppError(413, "request_too_large", "The request exceeds the allowed size.")
                     body.extend(part)
                 # The normal FastAPI request parser still validates the same body.
                 request._body = bytes(body)
@@ -41,17 +37,13 @@ def knowledge_routes(auth):
     async def config(course: UUID, identity: Identity, request: Request):
         return await request.app.state.knowledge.configuration(identity[0].id, course)
 
-    @router.put("/knowledge/config", response_model=ProviderSettings)
-    async def consent(course: UUID, body: ExternalConsent, identity: Identity, request: Request):
-        return await request.app.state.knowledge.configuration(identity[0].id, course, body.allow_openai)
-
     @router.post("/files/{material}/processing", response_model=Processing, status_code=202)
     async def process(course: UUID, material: UUID, identity: Identity, request: Request):
-        return await request.app.state.knowledge.process(identity[0].id, course, material, cancel=False)
+        return await request.app.state.processing.step(identity[0].id, course, material, cancel=False)
 
     @router.delete("/files/{material}/processing", response_model=Processing)
     async def cancel_processing(course: UUID, material: UUID, identity: Identity, request: Request):
-        return await request.app.state.knowledge.process(identity[0].id, course, material, cancel=True)
+        return await request.app.state.processing.step(identity[0].id, course, material, cancel=True)
 
     @router.get("/files/{material}/preview", response_model=DocumentPreview)
     async def preview(course: UUID, material: UUID, identity: Identity, request: Request,
@@ -72,25 +64,8 @@ def knowledge_routes(auth):
     async def conversations(course: UUID, identity: Identity, request: Request):
         return await request.app.state.tutor.conversations(identity[0].id, course)
 
-    @router.post("/tutor/conversations", response_model=Conversation, status_code=201)
-    async def create(course: UUID, body: NewConversation, identity: Identity, request: Request):
-        return await request.app.state.tutor.create(identity[0].id, course, body.source_ids)
-
     @router.get("/tutor/conversations/{thread}/turns", response_model=list[Turn])
     async def turns(course: UUID, thread: UUID, identity: Identity, request: Request, before: datetime | None = None):
         return await request.app.state.tutor.turns(identity[0].id, course, thread, before)
-
-    @router.post("/tutor/conversations/{thread}/turns", response_model=Turn, status_code=202)
-    async def ask(course: UUID, thread: UUID, body: Question, identity: Identity, request: Request,
-                  tasks: BackgroundTasks):
-        tutor = request.app.state.tutor
-        turn, fresh = await tutor.submit(identity[0].id, course, thread, body)
-        if fresh:
-            tasks.add_task(tutor.run, identity[0].id, course, thread, turn["id"])
-        return turn
-
-    @router.delete("/tutor/conversations/{thread}/turns/{turn}", response_model=Turn)
-    async def cancel_turn(course: UUID, thread: UUID, turn: UUID, identity: Identity, request: Request):
-        return await request.app.state.tutor.cancel(identity[0].id, course, thread, turn)
 
     return router
