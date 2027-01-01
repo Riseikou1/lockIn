@@ -11,7 +11,7 @@ An agentic learning workspace that helps students organize course materials, tak
 - Source-grounded AI tutor and searchable knowledge base
 - Rich-text academic notebook
 - Quizzes, flashcards, assessment, and mastery tracking
-- Adaptive study agent, mistake notebook, and study planner
+- Planned adaptive study agent, mistake notebook, and study planner
 - Original, responsive academic workstation interface
 
 ## Technology stack
@@ -34,8 +34,8 @@ An agentic learning workspace that helps students organize course materials, tak
 |---|---|---|
 | M1 — Foundation | Jan 1–5 | Project setup, original UI, authentication (Google/Kakao first), course workspaces, database, private file uploads |
 | M2 — Knowledge Engine | Jan 6–10 | Document parsing, OCR, chunking, embeddings, retrieval, source citations, AI tutor |
-| M3 — Learning Workspace | Jan 11–15 | Rich-text notes, autosave, quiz/flashcard generation, grading, mastery tracking |
-| M4 — Adaptive Study Agent | Jan 16–19 | Persistent learning profile, targeted practice, mistake notebook, personalized study plans, guided tutoring |
+| M3 — Learning Workspace | Jan 11–15 | Implemented locally with persistent rich-text notes, source-bound practice, assessment history, and topic mastery. [Engineering report](milestones/M03-report.md) |
+| M4 — Adaptive Study Agent | Jan 16–19 | Build targeted recommendations and consent-aware planning on durable objectives, question grades, review events, and versioned topic mastery |
 | M5 — Competition Release | Jan 20–22 | Integration tests, evaluation, UI polish, deployment, 3–5-page application, one-minute demo video |
 
 Dates are targets for January 2027. Detailed requirements and acceptance criteria will be defined in each milestone's implementation prompt.

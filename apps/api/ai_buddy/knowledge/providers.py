@@ -185,6 +185,30 @@ class OpenAI:
         except (KeyError, TypeError, ValueError, IndexError) as exc:
             raise ProviderError("provider_invalid_output") from exc
 
+    async def structured(self, name, schema, instructions, data, max_tokens, offline):
+        result = await self.post("chat/completions", {
+            "model": self.settings.knowledge_chat_model,
+            "messages": [{"role": "system", "content": instructions},
+                         {"role": "user", "content": json.dumps(data, ensure_ascii=False)}],
+            "response_format": {"type": "json_schema", "json_schema": {
+                "name": name, "strict": True, "schema": schema.model_json_schema(),
+            }},
+            "max_completion_tokens": max_tokens, "store": False,
+        })
+        try:
+            choice = result["choices"][0]
+            if choice["finish_reason"] != "stop" or choice["message"].get("refusal"):
+                raise ProviderError("provider_incomplete_answer")
+            content = choice["message"]["content"]
+            if len(content.encode()) > 100_000:
+                raise ProviderError("provider_invalid_output")
+            usage = result.get("usage", {})
+            return (schema.model_validate_json(content), str(result.get("model", self.settings.knowledge_chat_model))[:128],
+                    max(0, min(int(usage.get("prompt_tokens", 0)), 100_000)),
+                    max(0, min(int(usage.get("completion_tokens", 0)), max_tokens)))
+        except (KeyError, TypeError, ValueError, IndexError, AttributeError) as exc:
+            raise ProviderError("provider_invalid_output") from exc
+
 
 class Offline:
     """Deterministic sparse hashing and extractive answers for fixtures and local demos."""
@@ -225,6 +249,9 @@ class Offline:
         return Answer(ResponseBody(sufficient=supported, segments=segments if supported else []), "offline:extract-2",
                       units(json.dumps(data, ensure_ascii=False)), sum(units(s.text) for s in segments) if supported else 0)
 
+    async def structured(self, name, schema, instructions, data, max_tokens, offline):
+        body = schema.model_validate(offline(data))
+        return body, "offline:learning-1", units(json.dumps(data, ensure_ascii=False)), units(body.model_dump_json())
 
 
 def provider_for(settings: KnowledgeSettings, client: httpx.AsyncClient) -> OpenAI | Offline | None:

@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowLeft, BookOpen, CloudUpload, Download, FileText, FolderOpen, Pencil, RotateCcw, Trash2, X } from 'lucide-react';
 import { api, downloadFile, errorText, formatDate, formatSize, uploadFile, type Course, type Limits, type Material } from '@/lib/api';
@@ -13,15 +13,39 @@ import { Button } from './ui/button';
 import { Input } from './ui/input';
 import { KnowledgeWorkspace, type OpenSource } from './knowledge-workspace';
 import { isProcessing, issueText, phaseLabel } from '@/lib/knowledge';
+import type { AttemptSummary, GenerateFrom, Note, Topic } from '@/lib/learning';
+import { GenerateDialog, LearningJobs } from './learning/generate';
+import { Notebook } from './learning/notebook';
+import { Practice, type PracticeItem } from './learning/practice';
+import { Progress } from './learning/progress';
 
 type Transfer = { id: string; file: File; progress: number; status: 'queued' | 'sending' | 'failed'; error?: string };
 type Modal = 'course-edit' | 'course-delete' | { kind: 'file-edit' | 'file-delete'; file: Material };
+
+const courseSections = { materials: 'Materials', tutor: 'AI Tutor', notebook: 'Notebook', practice: 'Practice', progress: 'Progress' } as const;
+type CourseSection = keyof typeof courseSections;
 
 const labels: Record<Material['status'], string> = { uploading: 'Upload interrupted', uploaded: 'Available', failed: 'Upload failed', deleting: 'Cleanup pending' };
 
 export function CourseDetail({ courseId }: { courseId: string }) {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const requestedSection = searchParams.get('section');
+  const section: CourseSection = requestedSection && Object.hasOwn(courseSections, requestedSection)
+    ? requestedSection as CourseSection : 'materials';
+  const resourceId = searchParams.get('item') ?? undefined;
+  const resourceKind = searchParams.get('kind');
+  const practiceItem: PracticeItem | undefined = resourceId && (resourceKind === 'attempt' || resourceKind === 'deck')
+    ? { kind: resourceKind, id: resourceId } : undefined;
   const path = `/courses/${courseId}`;
+  const learning = `${path}/learning`;
+  const topics = useResource<Topic[]>(`${learning}/topics`);
+  const [generation, setGeneration] = useState<GenerateFrom>();
+  const [jobFocus, setJobFocus] = useState(0);
+  const [progressVersion, setProgressVersion] = useState(0);
+  const [notebookVersion, setNotebookVersion] = useState(0);
+  const [learningError, setLearningError] = useState('');
+  const quizRequest = useRef<{ quiz: string; id: string } | undefined>(undefined);
   const course = useResource<Course>(path);
   const files = useResource<Material[]>(`${path}/files`);
   const limits = useResource<Limits>('/limits');
@@ -58,9 +82,36 @@ export function CourseDetail({ courseId }: { courseId: string }) {
     finally { setProcessing(undefined); }
   }
 
+  function move(next: CourseSection, id?: string, kind?: PracticeItem['kind']) {
+    const query = new URLSearchParams();
+    if (next !== 'materials') query.set('section', next);
+    if (id) query.set('item', id);
+    if (kind) query.set('kind', kind);
+    window.history.pushState(null, '', `${window.location.pathname}${query.size ? '?' + query : ''}`);
+  }
+
   function showPreview(material: string) {
     setSource({ material });
-    document.getElementById('knowledge-heading')?.scrollIntoView({ block: 'start' });
+    move('tutor');
+  }
+
+  async function saveTutor(turn: string) {
+    const note = await api<Note>(`${learning}/notes`, { method: 'POST', body: { tutor_turn_id: turn } });
+    move('notebook', note.id);
+  }
+
+  async function openArtifact(kind: 'quiz' | 'cards', id: string) {
+    setLearningError('');
+    topics.refresh();
+    if (kind === 'cards') { move('practice', id, 'deck'); return; }
+    if (quizRequest.current?.quiz !== id) quizRequest.current = { quiz: id, id: crypto.randomUUID() };
+    try {
+      const attempt = await api<AttemptSummary>(`${learning}/quizzes/${id}/attempts`, {
+        method: 'POST', body: { request_id: quizRequest.current.id },
+      });
+      quizRequest.current = undefined;
+      move('practice', attempt.id, 'attempt');
+    } catch (cause) { setLearningError(errorText(cause)); }
   }
 
   function update(id: string, values: Partial<Transfer>) {
@@ -133,7 +184,18 @@ export function CourseDetail({ courseId }: { courseId: string }) {
         </div>
       </div>
       {!active && <ErrorState message="Course deletion is pending. Retry deletion to finish removing its materials." />}
-      <section aria-labelledby="files-heading" className="materials-section">
+      {active && <>
+        <nav className="course-sections" aria-label="Course workspace">
+          {(Object.entries(courseSections) as [CourseSection, string][]).map(([key, label]) => <button type="button" key={key}
+            aria-current={section === key ? 'page' : undefined} onClick={() => move(key)}>{label}</button>)}
+        </nav>
+        <LearningJobs base={learning} courseId={courseId} stamp={files.data?.map((file) => `${file.id}:${file.processing?.updated_at}`).join('|')}
+          focus={jobFocus} onArtifact={(kind, id) => void openArtifact(kind, id)}
+          onNote={(id) => { setNotebookVersion((value) => value + 1); move('notebook', id); }}
+          onTopics={() => { topics.refresh(); setProgressVersion((value) => value + 1); move('progress'); }} />
+        {learningError && <ErrorState message={learningError} />}
+      </>}
+      {(!active || section === 'materials') && <section aria-labelledby="files-heading" className="materials-section">
         <div className="section-title"><h2 id="files-heading">Materials</h2>{files.data && <span className="file-count">{files.data.length} {files.data.length === 1 ? 'file' : 'files'}</span>}</div>
         {active && <>
           {limits.error && <ErrorState message={limits.error} status={limits.status} onRetry={limits.refresh} />}
@@ -184,6 +246,14 @@ export function CourseDetail({ courseId }: { courseId: string }) {
                     : file.processing.phase === 'unprocessed' ? 'Process file'
                     : file.processing.phase === 'failed' || file.processing.phase === 'canceled' ? 'Retry processing' : 'Reprocess'}
                 </Button>
+                {file.processing.has_preview && <details className="material-study-actions">
+                  <summary>Study actions</summary>
+                  <div className="learning-actions">
+                    <Button variant="ghost" size="small" onClick={() => setGeneration({ kind: 'notes', source: file.id })}>Generate notes</Button>
+                    <Button variant="ghost" size="small" onClick={() => setGeneration({ kind: 'quiz', source: file.id })}>Generate quiz</Button>
+                    <Button variant="ghost" size="small" onClick={() => setGeneration({ kind: 'cards', source: file.id })}>Generate flashcards</Button>
+                  </div>
+                </details>}
               </div>
             </div>}
             <div className="file-actions">
@@ -200,10 +270,22 @@ export function CourseDetail({ courseId }: { courseId: string }) {
             </div>
           </li>)}
         </ul>}
-      </section>
-      {active && <KnowledgeWorkspace courseId={courseId} files={files.data} source={source} onSource={setSource} />}
+      </section>}
+      {active && section === 'tutor' && <KnowledgeWorkspace courseId={courseId} files={files.data} source={source}
+        onSource={setSource} onSaveNote={saveTutor} />}
+      {active && section === 'notebook' && <Notebook key={notebookVersion} base={learning} courseId={courseId} selected={resourceId} files={files.data ?? []}
+        onSelect={(id) => move('notebook', id)} onGenerate={() => setGeneration({ kind: 'notes' })} />}
+      {active && section === 'practice' && <Practice base={learning} courseId={courseId} topics={topics.data ?? []}
+        open={practiceItem} onOpen={(item) => move('practice', item?.id, item?.kind)} onGenerate={(kind) => setGeneration({ kind })} />}
+      {active && section === 'progress' && <Progress key={progressVersion} base={learning} courseId={courseId}
+        topics={topics.data ?? []} files={files.data ?? []} onChange={topics.refresh} onGenerate={setGeneration}
+        onAttempt={(id) => move('practice', id, 'attempt')} />}
+      {active && generation && <GenerateDialog base={learning} files={files.data ?? []} topics={topics.data ?? []}
+        from={generation} onClose={() => setGeneration(undefined)} onJob={() => {
+          setGeneration(undefined); setJobFocus((value) => value + 1);
+        }} />}
       {modal === 'course-edit' && <CourseModal course={course.data} onClose={close} onSaved={() => { close(); course.refresh(); }} />}
-      {modal === 'course-delete' && <DeleteModal title="Delete course?" description={`This permanently removes ${course.data.title} and all its materials.`} onClose={close} onSettled={refresh}
+      {modal === 'course-delete' && <DeleteModal title="Delete course?" description={`This permanently removes ${course.data.title} and its materials, notes, and practice history.`} onClose={close} onSettled={refresh}
         action={async () => { await api(path, { method: 'DELETE' }); router.push('/workspace/courses'); }} />}
       {typeof modal === 'object' && modal.kind === 'file-delete' && <DeleteModal title="Delete material?" description={`This permanently removes ${modal.file.display_name} from this course.`} onClose={close} onSettled={files.refresh}
         action={async () => { await api(`${path}/files/${modal.file.id}`, { method: 'DELETE' }); setTransfer((items) => items.filter(({ id }) => id !== modal.file.upload_id)); }} />}

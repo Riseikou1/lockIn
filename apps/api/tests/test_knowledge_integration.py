@@ -517,8 +517,12 @@ def test_worker_cancellation_during_active_work(live, worker, monkeypatch, tmp_p
         task = asyncio.create_task(service.work_once())
         try:
             await asyncio.wait_for(entered.wait(), 3)
-            assert api.get(path, headers=owner).json()["processing"]["phase"] == phase
-            assert api.delete(path + "/processing", headers=owner).json()["phase"] == "canceled"
+            # The worker's heartbeat must be able to commit while the API
+            # tries to cancel the job in its own transaction.
+            current = await asyncio.to_thread(api.get, path, headers=owner)
+            assert current.raise_for_status().json()["processing"]["phase"] == phase
+            stopped = await asyncio.to_thread(api.delete, path + "/processing", headers=owner)
+            assert stopped.raise_for_status().json()["phase"] == "canceled"
             await asyncio.wait_for(canceled.wait(), 3)
             assert await task
         finally:

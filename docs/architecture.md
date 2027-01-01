@@ -70,3 +70,56 @@ Knowledge routes are relative to `/v1/courses/{course}` and use the same verifie
 A turn input includes `request_id`, `text`, `mode` (`explain` or `guide`), and `source_ids`. Set `source_ids` to `null` for all indexed files, or send up to 32 material IDs. An unchanged request UUID returns the existing turn. A new UUID retries a failed or canceled turn. An answer moves from `pending` to `complete`, `insufficient`, `failed`, `canceled`, or `source_removed`. Material responses keep upload `status` and add a `processing` object with the phase, attempt count, safe error code, and published preview and index availability.
 
 Errors use `{ "error": { "code": "…", "message": "…", "request_id": "…" } }`. Typical statuses are `401` for missing or rejected authentication, `404` for unavailable resources, `409` for a lifecycle or retry conflict, `413` for oversized uploads, `415` for unsupported type or invalid file structure, `422` for invalid input, and `503` for dependency failure or pending storage cleanup. Logs use route templates and request IDs with status and timing. Keep HTTP access logging disabled at the app level and avoid recording request bodies, headers, OAuth codes, or signed URLs at the gateway.
+
+## Learning workspace
+
+Migration `20270101080000_learning_workspace.sql` adds fourteen private tables for notes and revision snapshots, topics and objectives, learning jobs, quizzes and questions, attempts and answers, decks and cards, review sessions and events, and learning evidence. Migration `20270101081000_learning_note_attachments.sql` adds course material links. All use owner and course scopes with RLS. Composite foreign keys bind related records to the same course. Course removal cascades learning data inside the existing deletion lifecycle. The API verifies authenticated identity on every route. Supabase's client roles cannot select or mutate learning tables.
+
+**Notebook.** Tiptap JSON is canonical. The server accepts a bounded node, mark, and attribute allowlist. The editor disables links and embedded images. KaTeX receives size and expansion limits with trust disabled. Markdown export supports core blocks, checklists, simple tables, code and math. The JSON editor retains richer layout details such as table spans. Notebook attachments reference existing verified course files. They use the same short-lived signed download flow as Materials. Deleting an original removes its attachment links.
+
+The client debounces writes for 650 ms. Each update includes an expected revision and mutation UUID. The API commits the new revision snapshot and updated document together. An identical retry acknowledges a committed write when it is still the current revision. A stale revision returns `409`. A per-tab recovery journal stores an unconfirmed packet and newer edits in session storage. The client retries the unconfirmed packet first and keeps edits made during that request. A conflict can be resolved by creating a copy or loading the current server revision. Notes can change across tabs through separate revision-controlled requests.
+
+**Evidence.** Draft sections, quiz items, and generated flashcards use verbatim source statements. Each citation stores a chunk UUID, material UUID, revision UUID, and offsets. Validation checks each statement against the evidence included in the model request and the full source chunk. Publication rechecks the referenced chunks against active revisions while holding the course lock. Reads resolve excerpts through scoped retrieval. A deleted or superseded chunk yields an unavailable citation. Stale unpublished drafts cannot be saved. Previously saved notes retain their edited text. Source-stale questions are excluded from new grading. Source-stale flashcards need an edit or replacement before review. Previously submitted scores and review events remain historical records.
+
+**Topics.** Active topics are unique by normalized name. A conservative similarity check catches reordered names, simple plurals, and near matches. Merging moves objectives, quiz and deck links, citations, and evidence to the destination. Removing a topic archives it and preserves historical links. Topic extraction produces proposals for review. Manual and extracted learning objectives have stable IDs. Material-only quizzes create or reuse a source-named topic.
+
+**Generation and grading.** A shared structured provider interface covers notes, practice, topic proposals, and optional semantic grading. The API reserves an idempotent pending record before scheduling work. Each owner may have one pending learning job across courses and start up to 16 jobs per rolling hour. Each API process permits four simultaneous learning jobs. Model calls have a 20-second timeout and at most one transient retry. A job has a 110-second execution budget and a 120-second persistent deadline. An interrupted process leaves a pollable pending record that expires and can be retried with a new request UUID. Cancellation suppresses late publication. External jobs check course consent and its revision before calls, while awaiting responses, and at publication. Jobs store reported model usage or offline estimates and elapsed milliseconds.
+
+Generation uses the Knowledge Engine's scoped lexical retrieval with source diversity. It uses the configured context byte limit, generally 12,000 bytes, and up to 6,500 completion tokens. Questions use checked answer spans and source-derived prompts. The API validates question count, types, duplicate stems and options, answer disclosure, and exact citations. Extractive output keeps the original evidence language. The offline provider localizes note titles and quiz directions for English, Korean, Spanish, French, German, Japanese, Simplified Chinese, and Mongolian. Quiz metadata and options are public to the course owner, with solution fields returned only in a submitted attempt. A submission transaction writes grades and evidence once. Objective grading is normalized exact matching, with case and operators preserved for formula-like answers. Open-ended short answers can use a schema-constrained, 0–2-point rubric with feedback, missing concepts, and misconceptions. A grading request has a 32,000-byte input cap and 4,500 output tokens. Students can flag ambiguous questions, and the grader can abstain. Excluded items contribute zero available points and no mastery evidence. Offline grading abstains when a paraphrase requires semantic judgment.
+
+### Review and mastery
+
+| Rating | Next due | Confidence evidence |
+| --- | --- | --- |
+| Again | 10 minutes | 0 |
+| Hard | 1 day | 0.35 |
+| Good | 3 days | 0.70 |
+| Easy | 7 days | 1 |
+
+Ratings are unique per session and card. A new session resumes an unfinished session created in the last ten minutes. Older sessions close automatically when the learner starts again. A review commits the rating, due date, and optional topic evidence together. Card text edits reset its due date and detach citations for the earlier wording.
+
+Mastery version 1 derives estimates from durable evidence. Within quiz evidence, a graded question contributes its awarded-points fraction with difficulty weights 1.0, 1.25, and 1.5 for beginner, intermediate, and advanced. Both evidence channels use recency weights 1.0, 0.65, 0.40, and 0.20 for ages up to 14, 45, 90, and over 90 days. These weights prioritize newer evidence when observations have different ages. A topic's weighted quiz average makes up 85% of the estimate when it has flashcard evidence, and 100% otherwise. The separate weighted flashcard average supplies the remaining 15%. Flashcards alone leave mastery unassessed. The rounded value is bounded to 0–100 and capped at 84 after one scored attempt and 94 after two. Bands are weak below 40, developing from 40, proficient from 65, and strong from 85. Course mastery is the mean across assessed topics. The progress API reports the coverage, underlying counts and channel averages, and the most recent assessment and practice dates. These are study estimates.
+
+### Learning API
+
+All paths in this table start with `/v1/courses/{course}/learning`.
+
+| Method | Path | Result |
+| --- | --- | --- |
+| GET, POST | `/notes` | Search or create notes. Creation can copy a note, accept a job draft, or save a tutor turn |
+| GET, PUT, DELETE | `/notes/{note}` | Retrieve, save by revision, or delete with the current revision |
+| GET, PUT, DELETE | `/notes/{note}/attachments`, `/notes/{note}/attachments/{material}` | List, attach, or detach private course materials |
+| GET, POST | `/topics` | List or create topics with objectives |
+| PUT, DELETE | `/topics/{topic}` | Edit or archive |
+| POST | `/topics/{topic}/merge`, `/topics/from-job/{job}` | Merge into a topic or accept generated proposals |
+| GET, POST | `/jobs` | Recent requests or submit structured generation |
+| GET, DELETE | `/jobs/{job}` | Read status or cancel a pending job or an unpublished draft |
+| POST | `/jobs/{job}/retry` | Repeat failed or canceled generation with a new request UUID |
+| GET, POST | `/quizzes`, `/quizzes/{quiz}/attempts` | List quizzes or start/resume an attempt |
+| GET | `/attempts`, `/attempts/{attempt}` | List attempts or get their version-appropriate question and result fields |
+| PUT, POST | `/attempts/{attempt}/answers/{question}`, `/attempts/{attempt}/submit` | Save progress or submit for objective and optional rubric grading |
+| GET, POST, PUT | `/decks`, `/decks/{deck}` | List, create, or organize decks |
+| GET, POST, PUT, DELETE | `/decks/{deck}/cards`, `/decks/{deck}/cards/{card}` | List, create, edit, or remove cards |
+| GET, POST | `/decks/{deck}/reviews`, `/decks/{deck}/reviews/sessions` | Review history or start a session |
+| PUT, POST | `/decks/{deck}/reviews/sessions/{session}/cards/{card}`, `/decks/{deck}/reviews/sessions/{session}/finish` | Record a rating or end the session |
+| GET | `/progress` | Versioned mastery, assessment history, and review activity |

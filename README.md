@@ -1,10 +1,11 @@
 # LockIn
 
-LockIn is an original university study workspace. Create a private course, upload materials, search extracted text, and ask a course tutor for answers with verifiable excerpts from the originals.
+LockIn is an original university study workspace. Upload private course materials, ask the AI Tutor for cited answers, build an academic notebook, practice with quizzes and flashcards, and review topic-level progress.
 
 - [Product roadmap and competition context](docs/README.md)
 - [Architecture and API contracts](docs/architecture.md)
 - [Auth, Supabase, and deployment checklist](docs/deployment.md)
+- [Milestone 3 engineering report](docs/milestones/M03-report.md)
 
 ## Run locally
 
@@ -56,6 +57,16 @@ In the course, upload a file and follow its status. Open **Preview** or search u
 ```bash
 uv run --directory apps/api --locked python -m ai_buddy.knowledge.worker --backfill 100
 ```
+
+## Study in a course
+
+- **Materials** handles uploads, processing, previews, and source-specific generation. Open **Study actions** on a processed material to generate notes, a quiz, or flashcards.
+- **AI Tutor** shows searchable excerpts and cited conversations. Use **Save to notebook** on a grounded answer to keep its citation references.
+- **Notebook** supports rich text, checklists, tables, code, inline and block equations, private course attachments, search, and Markdown export. Changes autosave. A failed save keeps a recovery draft in the same browser tab. A revision conflict lets you save your edits as a copy or reopen the server version.
+- **Practice** holds saved quizzes and flashcard decks. Resume unfinished attempts, inspect explanations after submission, and review cards when due.
+- **Progress** shows learning objectives, topic mastery estimates, assessment history, and flashcard activity. Start from a topic to generate targeted practice.
+
+Generation and semantic grading use the same course consent switch as AI Tutor. **AI activity** tracks pending and completed requests, offers retry and cancel actions, and opens editable note drafts. Save a draft as a new note or append it to an existing one.
 
 ## Verify
 

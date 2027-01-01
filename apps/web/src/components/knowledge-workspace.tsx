@@ -12,8 +12,8 @@ import { Input } from './ui/input';
 export type OpenSource = { material: string } | { evidence: Evidence };
 const EMPTY: Material[] = [];
 
-export function KnowledgeWorkspace({ courseId, files = EMPTY, source, onSource }: {
-  courseId: string; files?: Material[]; source?: OpenSource; onSource: (source?: OpenSource) => void;
+export function KnowledgeWorkspace({ courseId, files = EMPTY, source, onSource, onSaveNote }: {
+  courseId: string; files?: Material[]; source?: OpenSource; onSource: (source?: OpenSource) => void; onSaveNote: (turn: string) => Promise<void>;
 }) {
   const base = `/courses/${courseId}`;
   const config = useResource<KnowledgeConfig>(`${base}/knowledge/config`);
@@ -48,7 +48,7 @@ export function KnowledgeWorkspace({ courseId, files = EMPTY, source, onSource }
     {config.data?.provider === 'openai' && <div className="knowledge-notice">
       <label><input type="checkbox" checked={config.data.allow_openai} disabled={busy || config.loading}
         onChange={(event) => void consent(event.currentTarget.checked)} /> Allow OpenAI for this course</label>
-      <p>When enabled, indexing sends extracted text to OpenAI. The tutor sends questions, recent questions, and selected excerpts. Reprocess files to build an AI index after enabling.</p>
+      <p>When enabled, indexing sends extracted text to OpenAI. The tutor sends questions, recent questions, and selected excerpts. Learning generation sends selected excerpts and your options. Rubric grading also sends submitted written answers. Reprocess files to build an AI index after enabling.</p>
       {config.data.allow_openai && !config.data.can_tutor && <p>Server-side OpenAI credentials are missing. Text search remains available.</p>}
     </div>}
     {config.data?.provider === 'disabled' && <p className="knowledge-notice">AI Tutor is unavailable. Extracted content can be previewed and searched locally.</p>}
@@ -64,7 +64,7 @@ export function KnowledgeWorkspace({ courseId, files = EMPTY, source, onSource }
           base={base} courseId={courseId} source={source} stamp={fingerprint} close={() => onSource()} />
           : <SourceSearch base={base} stamp={fingerprint} open={(evidence) => onSource({ evidence })} />}
       </section>
-      <TutorPanel base={base} config={config.data} files={files} stamp={fingerprint}
+      <TutorPanel base={base} config={config.data} files={files} stamp={fingerprint} onSaveNote={onSaveNote}
         open={(evidence) => { onSource({ evidence }); sourceTitle.current?.scrollIntoView({ block: 'nearest' }); }} />
     </div>
   </section>;
@@ -159,8 +159,8 @@ function SourceView({ base, source, stamp, courseId, close }: {
   </div>;
 }
 
-function TutorPanel({ base, config, files, stamp, open }: {
-  base: string; config?: KnowledgeConfig; files: Material[]; stamp: string; open: (row: Evidence) => void;
+function TutorPanel({ base, config, files, stamp, open, onSaveNote }: {
+  base: string; config?: KnowledgeConfig; files: Material[]; stamp: string; open: (row: Evidence) => void; onSaveNote: (turn: string) => Promise<void>;
 }) {
   const conversations = useResource<Conversation[]>(`${base}/tutor/conversations`);
   const [chosen, setChosen] = useState('');
@@ -201,16 +201,18 @@ function TutorPanel({ base, config, files, stamp, open }: {
     {error && <p className="error-box" role="alert">{error}</p>}
     {conversations.error && <ErrorState message={conversations.error} onRetry={conversations.refresh} />}
     {active ? <Thread key={active.id} base={base} thread={active} files={files} stamp={stamp}
-      enabled={Boolean(config?.can_tutor)} indexModel={config?.embedding_model} open={open} onSent={conversations.refresh} />
+      enabled={Boolean(config?.can_tutor)} indexModel={config?.embedding_model} open={open} onSent={conversations.refresh} onSaveNote={onSaveNote} />
       : <p className="knowledge-muted">{config?.can_tutor ? 'Start a conversation to ask about your course sources.' : 'Enable a configured AI provider to ask questions.'}</p>}
   </section>;
 }
 
-function Thread({ base, thread, files, stamp, enabled, indexModel, open, onSent }: {
+function Thread({ base, thread, files, stamp, enabled, indexModel, open, onSent, onSaveNote }: {
   base: string; thread: Conversation; files: Material[]; stamp: string; enabled: boolean; indexModel?: string | null;
-  open: (row: Evidence) => void; onSent: () => void;
+  open: (row: Evidence) => void; onSent: () => void; onSaveNote: (turn: string) => Promise<void>;
 }) {
   const path = `${base}/tutor/conversations/${thread.id}/turns`;
+  const [savingNote, setSavingNote] = useState('');
+  const [noteError, setNoteError] = useState('');
   const turns = useResource<Turn[]>(path);
   const [olderPage, setOlder] = useState<{ stamp: string; turns: Turn[] }>({ stamp, turns: [] });
   const older = olderPage.stamp === stamp ? olderPage.turns : [];
@@ -284,8 +286,17 @@ function Thread({ base, thread, files, stamp, enabled, indexModel, open, onSent 
         {turn.citations.length > 0 && <div className="source-results" aria-label="Citations">
           {turn.citations.map((citation) => <EvidenceCard key={citation.ordinal ?? citation.chunk_id} item={citation} open={() => open(citation)} />)}
         </div>}
+        {turn.status === 'complete' && turn.citations.length > 0 && !turn.sources_changed &&
+          <Button size="small" variant="ghost" disabled={!!savingNote} onClick={async () => {
+            setSavingNote(turn.id);
+            setNoteError('');
+            try { await onSaveNote(turn.id); }
+            catch (cause) { setNoteError(errorText(cause)); }
+            finally { setSavingNote(''); }
+          }}>{savingNote === turn.id ? 'Saving note…' : 'Save to notebook'}</Button>}
       </article>)}
     </div>
+    {noteError && <p role="alert" className="error-box">{noteError}</p>}
     {eligible.length === 0 && <p className="knowledge-muted">Add or reprocess course materials to make sources available to the tutor.</p>}
     <form className="tutor-form" onSubmit={(event) => { event.preventDefault(); void send(question, mode, selected); }}>
       <fieldset className="tutor-sources" disabled={!enabled || busy || !!pending || eligible.length === 0}>

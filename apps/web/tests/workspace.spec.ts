@@ -87,11 +87,13 @@ test('student persists, downloads and manages private course materials', async (
       expect((await originalReady).suggestedFilename()).toBe('reading.txt');
       await page.reload();
       await expect(cited).toBeVisible();
+      await page.getByRole('navigation', { name: 'Course workspace' }).getByRole('button', { name: 'Materials' }).click();
     }
     await page.getByRole('button', { name: 'Delete reading.txt' }).click();
     await page.getByRole('button', { name: 'Confirm deletion' }).click();
     await expect(materials.getByRole('listitem')).toHaveCount(1);
     if (knowledge) {
+      await page.getByRole('navigation', { name: 'Course workspace' }).getByRole('button', { name: 'AI Tutor' }).click();
       await expect(page.getByText('Answer removed with its source material.')).toBeVisible();
       await page.getByLabel('Search course sources').fill('pages');
       await page.getByRole('button', { name: 'Search sources' }).click();
