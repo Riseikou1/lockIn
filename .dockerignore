@@ -1,0 +1,13 @@
+**
+!apps/
+!apps/api/
+!apps/api/pyproject.toml
+!apps/api/uv.lock
+!apps/api/ai_buddy/
+!apps/api/ai_buddy/**
+!apps/parser/
+!apps/parser/pyproject.toml
+!apps/parser/uv.lock
+!apps/parser/parse.py
+!apps/parser/Dockerfile
+**/__pycache__/

@@ -27,7 +27,7 @@ jobs:
           uv run --directory apps/api --locked pip-audit --local --strict
           npm run lint
           npm run typecheck
-          uv run --directory apps/api --locked pytest -q -m 'not integration'
+          uv run --directory apps/api --locked pytest -q -m 'not integration and not parser_fixture and not live_provider'
       - name: Start disposable Supabase
         run: |
           npx --yes supabase@3.8.0 start --output-format json >/dev/null
@@ -35,15 +35,20 @@ jobs:
       - name: Install CPU parser and local model files
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y tesseract-ocr tesseract-ocr-eng tesseract-ocr-kor fonts-noto-cjk
+          sudo apt-get install -y tesseract-ocr tesseract-ocr-eng tesseract-ocr-kor fonts-noto-cjk libseccomp2
           uv sync --directory apps/parser --python 3.12 --locked
           echo "KNOWLEDGE_MODEL_CACHE=$RUNNER_TEMP/docling" >> "$GITHUB_ENV"
           uv run --directory apps/parser --locked docling-tools models download layout tableformer -o "$RUNNER_TEMP/docling"
+      - name: Audit locked CPU parser dependencies
+        run: |
+          apps/parser/.venv/bin/python -c 'from importlib.metadata import distributions; print("\n".join(sorted(d.name + "==" + d.version.removesuffix("+cpu") for d in distributions())))' > "$RUNNER_TEMP/parser-requirements.txt"
+          # Pillow 13.0.0 has the documented ImageMath advisory. Remove the exception when the patched wheel is locked.
+          uv run --directory apps/api --locked pip-audit --strict --disable-pip --no-deps --ignore-vuln CVE-2026-137940 -r "$RUNNER_TEMP/parser-requirements.txt"
       - name: Test real Supabase integration and CPU parser fixtures
         env:
           RUN_SUPABASE_INTEGRATION: '1'
-          RUN_DOCLING_FIXTURES: '1'
-        run: uv run --directory apps/api --locked pytest -qs
+          RUN_LOCKIN_OPENAI_SMOKE: '0'
+        run: uv run --directory apps/api --locked pytest -qrs -s --require-mandatory
       - name: Build and install Chromium
         run: |
           npm run build

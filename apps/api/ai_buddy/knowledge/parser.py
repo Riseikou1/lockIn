@@ -172,7 +172,7 @@ async def parse_document(source: Path, settings: WorkerSettings) -> Parsed:
         "OPENBLAS_NUM_THREADS": str(settings.knowledge_cpu_threads), "OMP_THREAD_LIMIT": str(settings.knowledge_cpu_threads),
     })
     process = await asyncio.create_subprocess_exec(
-        *arguments, cwd=source.parent, env=environment, start_new_session=True,
+        *arguments, cwd=source.parent, env=environment, start_new_session=True, close_fds=True,
         stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
     )
     try:

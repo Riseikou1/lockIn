@@ -124,7 +124,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         async with request.app.state.pool.connection() as conn:
             await conn.execute("select id from public.courses limit 0")
             await conn.execute("select id from public.materials limit 0")
-            await conn.execute("select material_id from ai_buddy_private.knowledge_jobs limit 0")
+            await conn.execute("select consent_revision from ai_buddy_private.knowledge_preferences limit 0")
+            await conn.execute("select grounding_us from ai_buddy_private.tutor_turns limit 0")
         service = request.app.state.supabase
         response = await service.client.get("/auth/v1/health", headers={"apikey": service.public_key})
         response.raise_for_status()

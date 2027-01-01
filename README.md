@@ -8,7 +8,7 @@ LockIn is an original university study workspace. Create a private course, uploa
 
 ## Run locally
 
-Install Node.js **22.23.3**, Python **3.13.15**, [uv](https://docs.astral.sh/uv/) **0.12.20**, Docker with daemon access, and the `psql` client. Run these commands from the repository root.
+Install Node.js **22.23.3**, Python **3.13.15**, [uv](https://docs.astral.sh/uv/) **0.12.20**, a Docker-compatible runtime or the experimental Supabase CLI native runtime, and the `psql` client. Run these commands from the repository root.
 
 ```bash
 npm ci
@@ -38,7 +38,7 @@ Local Google and Kakao providers are disabled by default. The [deployment checkl
 
 ## Start the document worker
 
-The parser has a separate locked Python 3.12 environment for Linux x86-64 and CPU-only PyTorch. On Debian or Ubuntu install `tesseract-ocr`, `tesseract-ocr-eng`, and `tesseract-ocr-kor`. Install `fonts-noto-cjk` to generate the Korean test fixture.
+The parser has a separate locked Python 3.12 environment for Linux x86-64 and CPU-only PyTorch. On Debian or Ubuntu install `libseccomp2`, `tesseract-ocr`, `tesseract-ocr-eng`, and `tesseract-ocr-kor`. Install `fonts-noto-cjk` to generate the Korean test fixture.
 
 ```bash
 uv sync --directory apps/parser --python 3.12 --locked
@@ -64,14 +64,14 @@ npm run lint
 npm run typecheck
 npm run build
 npm audit --audit-level=low
-uv run --directory apps/api --locked pytest -q -m 'not integration'
+uv run --directory apps/api --locked pytest -q -m 'not integration and not parser_fixture and not live_provider'
 uv run --directory apps/api --locked pip-audit --local --strict
 ```
 
-With the disposable local Supabase stack and root `.env` in place, run the real integration tests.
+With the disposable local Supabase stack, parser and root `.env` in place, run the mandatory suite. Worker configuration comes from `WorkerSettings`, including values written by `scripts/local-setup.py`. The test guard fails CI if any mandatory test skips. The synthetic live OpenAI smoke remains opt-in.
 
 ```bash
-RUN_SUPABASE_INTEGRATION=1 uv run --directory apps/api --locked pytest -q -m integration
+RUN_SUPABASE_INTEGRATION=1 uv run --directory apps/api --locked pytest -qrs --require-mandatory
 ```
 
 Keep FastAPI and the document worker running in offline mode, stop the Next.js dev server, and run the browser tests against the production build. Playwright starts Next.js and creates temporary local Auth users for the desktop and mobile tests.
@@ -99,4 +99,26 @@ RUN_SUPABASE_INTEGRATION=1 uv run --directory apps/api --locked pytest -qs tests
 
 These checks measure the locked CPU parser and the deterministic offline tutor against synthetic material. The offline tutor is an extractive fixture implementation. See [the release checklist](docs/deployment.md#knowledge-engine) for hosted and opt-in live-provider verification.
 
-The milestone verification used disposable local PostgreSQL 17 with pgvector, Supabase Auth, Storage, and PostgREST. It passed 64 backend tests and both Chromium viewport flows. The deterministic 12-question evaluation scored 8/8 retrieval recall at 6, 8/8 valid citations, and 4/4 abstentions on unsupported questions. The real single-page CPU fixtures took 8.9–10.1 seconds for PDF, 2.8–3.1 seconds for Office, and 0.34–0.35 seconds for standalone OCR. The live OpenAI smoke test is opt-in.
+With Supabase CLI 3.8.0, the native runtime provides a real disposable stack on Linux without a Docker daemon. To use it, set `SUPABASE_EXPERIMENTAL_STACK_ENABLED=1`, run `npx --yes supabase@3.8.0 stack start --runtime native --eager --exclude functions,realtime,studio,mail,analytics,pooler` in place of the Docker start command, then run the same local setup script.
+
+Read the [architecture](docs/architecture.md) for the extractive grounding policy and the [deployment checklist](docs/deployment.md#cpu-worker-deployment) for worker container and audit details.
+
+### Stabilization results
+
+The disposable Supabase CLI native stack passed all 84 mandatory backend tests and both production Chromium flows. The only skip was `test_live_openai_synthetic_smoke`, which requires authorization for paid calls. The local Supabase security advisor reported no warning-level or higher issues. The production Webpack build, lint, typecheck, and workflow lint passed.
+
+| Deterministic evaluation | Retrieval recall@6 | Correct answers or dispositions | Valid citations | Correct abstentions |
+| --- | --- | --- | --- | --- |
+| Original suite, Milestone 2 | 8/8 | 8/8 answerable | 8/8 | 4/4 |
+| Original suite, stabilized | 8/8 | 8/8 answerable | 8/8 | 4/4 |
+| Scripted challenge suite | 15/15 expected source hits | 14/14 cases | 7/7 | 7/7 |
+
+The challenge suite blocked six drafts the old ID-and-quote check would have published. It averaged 6.00 ms for retrieval, 1.46 ms for scripted generation, and 60 µs for grounding. The original suite averaged 7.25 ms for text parsing, 4.13 ms for indexing, and 13.67 ms end to end per turn in this local run. These are synthetic fixture measurements. The challenge provider used an estimated 4,487 input units and 199 output units across its scripted responses.
+
+To repeat the multi-page CPU benchmark with generated lecture documents and the same parser settings:
+
+```bash
+uv run --directory apps/parser --locked python benchmark.py /absolute/path/to/docling-models
+```
+
+In a serial before/after run, the 10-page PDF with tables took 35.68 s before and 32.87 s after. The 20-slide PowerPoint with a repeated raster figure took 3.98 s before and 2.97 s after. Both versions recovered all page and slide locators, 70 blocks, and 10 tables per file. The parser now reuses OCR for identical embedded pictures within a document. The timings are single-run observations on the local CPU.

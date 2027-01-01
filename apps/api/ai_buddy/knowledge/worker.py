@@ -25,6 +25,8 @@ from .providers import DIMENSION, OpenAI, ProviderError, embed_batches, provider
 
 log = logging.getLogger(__name__)
 SCHEMA = "ai_buddy_private"
+HEARTBEAT_SECONDS = 5
+EMBEDDING_TIMEOUT = 180
 
 
 def scratch_directory(configured: Path | None) -> Path:
@@ -82,7 +84,7 @@ class Worker:
         if conn is None:
             async with self.scope(job) as scoped_conn:
                 return await self.source(job, scoped_conn)
-        row = await one(conn, f"select * from {SCHEMA}.knowledge_job_source(%s)", (lock,))
+        row = await one(conn, f"select * from {SCHEMA}.knowledge_job_snapshot(%s)", (lock,))
         if not row:
             raise LeaseLost
         return row
@@ -98,7 +100,7 @@ class Worker:
 
     async def heartbeat(self, job, work: asyncio.Task) -> None:
         while not work.done():
-            await asyncio.sleep(10)
+            await asyncio.sleep(HEARTBEAT_SECONDS)
             try:
                 async with self.scope(job) as conn:
                     await self.source(job, conn)
@@ -169,8 +171,9 @@ class Worker:
 
         source = await self.source(job)
         blocker = self.index_blocker(source)
-        vectors = None
-        if not blocker and isinstance(self.provider, OpenAI):
+        vectors, retry = None, False
+        consent_revision = source["consent_revision"] if isinstance(self.provider, OpenAI) else None
+        if not blocker and consent_revision is not None:
             bound = 2 * sum(len(text.encode()) for text in {chunk.text for chunk in chunks})
             async with self.scope(job) as conn:
                 result = await one(conn, f"select {SCHEMA}.reserve_embedding_budget(%s) as reserved", (bound,))
@@ -179,24 +182,36 @@ class Worker:
         if not blocker:
             async def before_batch():
                 latest = await self.source(job)
-                stopped = self.index_blocker(latest)
+                stopped = self.index_blocker(latest) or self.consent_change(latest, consent_revision)
                 if stopped:
                     raise ProviderError(stopped)
             try:
-                async with asyncio.timeout(180):
+                async with asyncio.timeout(EMBEDDING_TIMEOUT):
                     vectors = await embed_batches(self.provider, [chunk.text for chunk in chunks], before_batch)
             except TimeoutError:
-                blocker = "embedding_timeout"
+                blocker, retry = "embedding_timeout", True
             except ProviderError as exc:
-                blocker = exc.code
-            # Keep the extracted preview if the provider is offline or rejects a model.
-        await self.publish(job, parsed, chunks, vectors, blocker, parse_ms, index_start)
+                blocker, retry = exc.code, exc.transient
+        await self.publish(job, parsed, chunks, vectors, blocker, parse_ms, index_start,
+                           consent_revision=consent_revision, retry=retry)
 
-    async def publish(self, job, parsed, chunks, vectors, blocker, parse_ms, index_started) -> None:
+    @staticmethod
+    def consent_change(source, expected_revision: int | None) -> str | None:
+        if expected_revision is not None and expected_revision != source["consent_revision"]:
+            return "external_consent_changed"
+        return None
+
+    async def publish(self, job, parsed, chunks, vectors, blocker, parse_ms, index_started, *,
+                      consent_revision=None, retry=False) -> None:
         async with self.scope(job) as conn:
             source = await self.source(job, conn, lock=True)
-            if vectors is not None and (blocker := self.index_blocker(source)):
-                vectors = None
+            consent_blocker = self.consent_change(source, consent_revision)
+            if consent_blocker:
+                blocker, vectors, retry = consent_blocker, None, False
+            elif vectors is not None:
+                blocker = self.index_blocker(source)
+                if blocker:
+                    vectors, retry = None, False
             model = self.provider.index_model if vectors is not None else None
             identity = tuple(job[key] for key in ("owner_id", "course_id", "material_id", "generation"))
             material = job["material_id"]
@@ -205,7 +220,7 @@ class Worker:
             previous = await one(conn, f"""select embedding_model from {SCHEMA}.document_revisions
                 where material_id = %s""", (material,))
             if not (previous and previous["embedding_model"] and vectors is None and blocker not in {
-                "local_preview_only", "external_consent_required",
+                "local_preview_only", "external_consent_required", "external_consent_changed",
             }):
                 await conn.execute(f"delete from {SCHEMA}.document_revisions where material_id = %s", (material,))
                 chunk_config = {"version": CHUNK_VERSION, "target": self.settings.knowledge_chunk_tokens,
@@ -226,7 +241,7 @@ class Worker:
                         for index, chunk in enumerate(chunks)
                     ])
             phase = "partial" if parsed.warnings or blocker else "ready"
-            await self.finish_attempt(conn, phase, blocker or (parsed.warnings[0] if parsed.warnings else None))
+            await self.finish_attempt(conn, phase, blocker or (parsed.warnings[0] if parsed.warnings else None), retry)
 
     async def finish_attempt(self, conn, phase, code, retry=False):
         completed = await one(conn, f"select {SCHEMA}.finish_knowledge_attempt(%s,%s,%s) as completed",
@@ -266,47 +281,72 @@ class Worker:
         return True
 
 
+async def readiness(pool, settings: WorkerSettings) -> None:
+    async with pool.connection() as conn:
+        await conn.execute("set local statement_timeout = '5s'")
+        row = await one(conn, """select not pg_is_in_recovery() and coalesce(
+            has_function_privilege(current_user,
+                to_regprocedure('ai_buddy_private.knowledge_job_snapshot(boolean)'), 'execute'),
+            false) as ready""")
+    scratch_directory(settings.knowledge_scratch_dir)
+    if not row["ready"] or not all(path.is_file() for path in
+                                    (settings.knowledge_parser_python, settings.knowledge_parser_script)):
+        raise SystemExit("Worker requires the latest database migration, worker grants and CPU parser runtime.")
+    if settings.knowledge_model_cache and not settings.knowledge_model_cache.is_dir():
+        raise SystemExit("Configured Docling model cache does not exist.")
+    print("LockIn worker ready.")
+
+
 async def serve(args) -> None:
     settings = WorkerSettings()
     pool = connection_pool(settings.worker_database_url.get_secret_value(), 3)
-    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    task = asyncio.current_task()
     for sig in (signal.SIGINT, signal.SIGTERM):
-        asyncio.get_running_loop().add_signal_handler(sig, stop.set)
-    async with pool:
-        if args.backfill is not None:
-            async with pool.connection() as conn:
-                row = await one(conn, f"select {SCHEMA}.backfill_knowledge_jobs(%s) as queued", (args.backfill,))
-                print(f"Queued {row['queued']} previously uploaded materials.")
-            return
-        clean_abandoned_scratch(scratch_directory(settings.knowledge_scratch_dir))
-        async with httpx.AsyncClient(base_url=settings.supabase_url, trust_env=False, timeout=18) as storage:
-            async with httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(15, connect=4)) as provider:
-                worker = Worker(pool, storage, provider, settings)
-                while not stop.is_set():
-                    try:
-                        worked = await worker.work_once()
-                    except (psycopg.Error, PoolTimeout):
-                        log.warning("knowledge_worker_database_unavailable")
-                        if args.once:
-                            raise
-                        worked = False
-                    if args.once:
-                        return
-                    if not worked:
+        loop.add_signal_handler(sig, task.cancel)
+    try:
+        async with pool:
+            if args.check:
+                await readiness(pool, settings)
+                return
+            if args.backfill is not None:
+                async with pool.connection() as conn:
+                    row = await one(conn, f"select {SCHEMA}.backfill_knowledge_jobs(%s) as queued", (args.backfill,))
+                    print(f"Queued {row['queued']} previously uploaded materials.")
+                return
+            clean_abandoned_scratch(scratch_directory(settings.knowledge_scratch_dir))
+            async with httpx.AsyncClient(base_url=settings.supabase_url, trust_env=False, timeout=18) as storage:
+                async with httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(15, connect=4)) as provider:
+                    worker = Worker(pool, storage, provider, settings)
+                    while True:
                         try:
-                            await asyncio.wait_for(stop.wait(), 2)
-                        except TimeoutError:
-                            pass
+                            worked = await worker.work_once()
+                        except (psycopg.Error, PoolTimeout):
+                            log.warning("knowledge_worker_database_unavailable")
+                            if args.once:
+                                raise
+                            worked = False
+                        if args.once:
+                            return
+                        if not worked:
+                            await asyncio.sleep(2)
+    finally:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.remove_signal_handler(sig)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     option = parser.add_mutually_exclusive_group()
+    option.add_argument("--check", action="store_true", help="Check worker configuration and database access.")
     option.add_argument("--once", action="store_true", help="Claim and process at most one eligible job.")
     option.add_argument("--backfill", type=int, choices=range(1, 501), metavar="1-500",
                         help="Queue a bounded batch of verified uploads with no prior job.")
     logging.basicConfig(level=logging.WARNING)
-    asyncio.run(serve(parser.parse_args()))
+    try:
+        asyncio.run(serve(parser.parse_args()))
+    except asyncio.CancelledError:
+        pass
 
 
 if __name__ == "__main__":

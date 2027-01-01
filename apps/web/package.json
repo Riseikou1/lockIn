@@ -7,7 +7,7 @@
     "start": "next start --hostname 127.0.0.1",
     "lint": "eslint .",
     "typecheck": "next typegen && tsc --noEmit",
-    "build": "next build",
+    "build": "next build --webpack",
     "test:browser": "playwright test"
   },
   "dependencies": {

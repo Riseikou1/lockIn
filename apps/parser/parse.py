@@ -1,5 +1,7 @@
 """CPU-only Docling subprocess. The worker supplies only a local source and limits."""
 import argparse
+import ctypes
+import errno
 import json
 import logging
 import os
@@ -9,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import warnings
+from hashlib import sha256
 from importlib.metadata import version
 from pathlib import Path
 from zipfile import ZipFile
@@ -29,7 +32,35 @@ class ParseError(Exception):
     pass
 
 
+def deny_network() -> None:
+    """Install an inherited Linux filter before importing document libraries."""
+    try:
+        library = ctypes.CDLL("libseccomp.so.2")
+        library.seccomp_init.argtypes = [ctypes.c_uint32]
+        library.seccomp_init.restype = ctypes.c_void_p
+        library.seccomp_syscall_resolve_name.argtypes = [ctypes.c_char_p]
+        library.seccomp_rule_add.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int, ctypes.c_uint]
+        library.seccomp_load.argtypes = [ctypes.c_void_p]
+        library.seccomp_release.argtypes = [ctypes.c_void_p]
+        library.seccomp_release.restype = None
+    except (OSError, AttributeError) as exc:
+        raise ParseError("parser_isolation_unavailable") from exc
+    ctx = library.seccomp_init(0x7FFF0000)  # SCMP_ACT_ALLOW
+    if not ctx:
+        raise ParseError("parser_isolation_unavailable")
+    try:
+        for name in (b"socket", b"connect", b"bind", b"io_uring_setup"):
+            syscall = library.seccomp_syscall_resolve_name(name)
+            if syscall < 0 or library.seccomp_rule_add(ctx, 0x00050000 | errno.EPERM, syscall, 0):
+                raise ParseError("parser_isolation_unavailable")
+        if library.seccomp_load(ctx):
+            raise ParseError("parser_isolation_unavailable")
+    finally:
+        library.seccomp_release(ctx)
+
+
 def restrict(tesseract: str | None, memory_mib: int, seconds: int) -> None:
+    deny_network()
     for key, limit in {
         resource.RLIMIT_AS: memory_mib * 1024**2,
         resource.RLIMIT_FSIZE: 64 * 1024**2,
@@ -124,7 +155,7 @@ def parse(source: Path, args, tesseract: str | None) -> dict:
     warnings.simplefilter("error", Image.DecompressionBombWarning)
     languages = args.languages.split("+")
     config = {"engine": "docling", "version": version("docling-slim"), "ocr_engine": "tesseract-cli",
-              "ocr_languages": languages, "profile": "cpu-layout-1"}
+              "ocr_languages": languages, "profile": "cpu-layout-2"}
     if tesseract:
         installed = subprocess.run([tesseract, "--list-langs"], timeout=5, capture_output=True, text=True)
         if installed.returncode or not set(languages).issubset(installed.stdout.splitlines()):
@@ -185,7 +216,8 @@ def parse(source: Path, args, tesseract: str | None) -> dict:
     blocks = []
     seen_pages = set()
     section = None
-    pictures = formulas = 0
+    pictures = formulas = text_size = 0
+    picture_ocr: dict[bytes, str] = {}
     document = result.document
     for item, _ in document.iterate_items():
         kind = BLOCK_KINDS.get(item.label.value, "paragraph")
@@ -206,9 +238,12 @@ def parse(source: Path, args, tesseract: str | None) -> dict:
                 location = "image"
             if tesseract and pictures <= MAX_PICTURES:
                 try:
-                    image = item.image.pil_image if item.image and item.image.uri.scheme == "data" else None
-                    if image is not None:
-                        text = ocr_image(image, tesseract, languages, source.parent, 12, "11")
+                    if item.image and item.image.uri.scheme == "data":
+                        digest = sha256(str(item.image.uri).encode()).digest()
+                        if digest not in picture_ocr:
+                            with item.image.pil_image as image:
+                                picture_ocr[digest] = ocr_image(image, tesseract, languages, source.parent, 12, "11")
+                        text = picture_ocr[digest]
                 except (ParseError, OSError, ValueError):
                     findings.append("picture_ocr_failed")
             if not text:
@@ -238,7 +273,8 @@ def parse(source: Path, args, tesseract: str | None) -> dict:
         if kind != "picture" or not text.startswith("[Picture "):
             seen_pages.update(pages)
         blocks.append(entry)
-        if len(blocks) > MAX_BLOCKS:
+        text_size += len(text)
+        if len(blocks) > MAX_BLOCKS or text_size > MAX_TEXT:
             raise ParseError("document_limit")
     if expected_pages and len(seen_pages) < expected_pages:
         findings.append("page_text_missing")
@@ -262,8 +298,8 @@ def main() -> None:
     args = cli.parse_args()
     logging.disable(logging.CRITICAL)
     tesseract = shutil.which("tesseract")
-    restrict(tesseract, args.memory_mib, args.seconds)
     try:
+        restrict(tesseract, args.memory_mib, args.seconds)
         result = parse(args.source, args, tesseract)
         if not result["blocks"]:
             raise ParseError("no_extractable_text")

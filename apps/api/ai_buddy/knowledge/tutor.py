@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import re
+from dataclasses import dataclass
 from time import perf_counter
 from uuid import UUID
 
@@ -8,9 +9,10 @@ from ..database import many, one, scoped
 from ..errors import AppError
 from .chunks import bounded_text
 from .contracts import Question
-from .providers import INSUFFICIENT, Answer, OpenAI, ProviderError, check_vectors, terms
+from .grounding import CitationError, Verdict, resolve_question, validate_answer
+from .providers import INSUFFICIENT, Answer, OpenAI, ProviderError, check_vectors
 from .repository import Knowledge
-from .retrieval import FIELDS, SCHEMA, SOURCE_ROWS, context, hybrid
+from .retrieval import SCHEMA, SOURCE_ROWS, context, hybrid
 
 log = logging.getLogger(__name__)
 MISSING_THREAD = AppError(404, "conversation_not_found", "This conversation could not be found.")
@@ -21,29 +23,32 @@ CITATIONS = f"{SCHEMA}.tutor_citations"
 DEADLINE = 55
 
 
-def validate_answer(result: Answer, offered: dict) -> tuple[str, list[tuple[dict, int, int]]]:
-    if not result.body.sufficient:
-        return INSUFFICIENT, []
-    if not 1 <= len(result.body.segments) <= 4:
-        raise ProviderError("unverified_answer")
-    answer, citations, seen = [], [], {}
-    for segment in result.body.segments:
-        if not 1 <= len(segment.text.strip()) <= 1600 or not 1 <= len(segment.evidence) <= 2:
-            raise ProviderError("unverified_answer")
-        markers = []
-        for citation in segment.evidence:
-            row = offered.get(citation.id)
-            quote = citation.quote.strip()
-            start = row["offered"].find(quote) if row and 8 <= len(quote) <= 320 else -1
-            if start < 0:
-                raise ProviderError("unverified_answer")
-            key = (citation.id, start, len(quote))
-            if key not in seen:
-                citations.append((row, start, len(quote)))
-                seen[key] = len(citations)
-            markers.append(f"[{seen[key]}]")
-        answer.append(f"{segment.text.strip()} {''.join(dict.fromkeys(markers))}")
-    return "\n\n".join(answer), citations
+@dataclass
+class Timings:
+    retrieval_ms: int | None = None
+    generation_ms: int | None = None
+    grounding_us: int | None = None
+
+    def params(self):
+        return self.retrieval_ms, self.generation_ms, self.grounding_us
+
+
+class TurnStopped(Exception):
+    pass
+
+
+def abstention(question: str, reason: str | None) -> str:
+    korean = re.search(r"[가-힣]|in Korean", question, re.IGNORECASE)
+    english_requested = re.search(r"in English|영어로", question, re.IGNORECASE)
+    if korean and not english_requested:
+        return {
+            "ambiguous_followup": "어떤 개념을 말하는지 특정하기 어려워요. 궁금한 개념의 이름을 적어 주세요.",
+            "conflicting_evidence": "자료마다 이 내용에 대한 설명이 달라서 하나의 답을 확인하기 어려워요.",
+        }.get(reason, "선택한 학습 자료에서 이 질문에 답할 만한 근거를 충분히 찾지 못했어요.")
+    return {
+        "ambiguous_followup": "Which concept are you referring to? Name it so I can find the right course evidence.",
+        "conflicting_evidence": "The retrieved materials disagree on this point. I couldn’t verify a single answer.",
+    }.get(reason, INSUFFICIENT)
 
 
 class Tutor:
@@ -169,110 +174,126 @@ class Tutor:
             return None
         return pending
 
+    async def guarded(self, owner, course, turn, request):
+        async with scoped(self.pool, owner) as conn:
+            if not await self.pending(conn, course, turn):
+                raise TurnStopped
+        task = asyncio.create_task(request())
+        try:
+            while not task.done():
+                done, _ = await asyncio.wait({task}, timeout=1)
+                if not done:
+                    async with scoped(self.pool, owner) as conn:
+                        if not await self.pending(conn, course, turn):
+                            raise TurnStopped
+            return task.result()
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
     async def run(self, owner, course, thread, turn):
-        started = perf_counter()
+        started, timings = perf_counter(), Timings()
         try:
             async with asyncio.timeout(DEADLINE - 3):
                 async with self.capacity:
-                    await self.generate(owner, course, thread, turn, started)
+                    await self.generate(owner, course, thread, turn, started, timings)
+        except TurnStopped:
+            return
         except (ProviderError, TimeoutError) as exc:
             code = exc.code if isinstance(exc, ProviderError) else "answer_timeout"
-            await self.fail(owner, turn, code, started)
+            await self.fail(owner, turn, code, started, timings)
         except Exception as exc:
             log.warning("tutor_background_error: %s", type(exc).__name__)
-            await self.fail(owner, turn, "answer_failed", started)
+            await self.fail(owner, turn, "answer_failed", started, timings)
 
-    async def generate(self, owner, course, thread, turn, started):
+    async def generate(self, owner, course, thread, turn, started, timings):
         async with scoped(self.pool, owner) as conn:
             row = await self.pending(conn, course, turn)
             if not row:
                 return
             prior = await many(conn, f"""select question from {TURNS} where conversation_id = %s
-                and created_at < %s and status in ('complete','insufficient')
+                and created_at < %s and (status = 'complete' or
+                  (status = 'insufficient' and error_code is distinct from 'ambiguous_followup'))
                 order by created_at desc limit 3""", (thread, row["created_at"]))
             ready = await one(conn, f"""select 1 from {SCHEMA}.document_revisions r
                 join public.materials m on (m.owner_id, m.course_id, m.id) = (r.owner_id, r.course_id, r.material_id)
                 where r.course_id = %s and m.status = 'uploaded' and r.embedding_model = %s
                 and (%s::uuid[] is null or r.material_id = any(%s::uuid[])) limit 1""",
                 (course, self.provider.index_model, row["source_ids"], row["source_ids"]))
-        if not ready:
-            await self.finish(owner, course, turn, {}, INSUFFICIENT, [], None, started)
-            return
         history = [item["question"] for item in reversed(prior)]
-        query = row["question"]
-        if history and (len(terms(query)) < 5 or query.casefold().startswith(("and ", "what about ", "why ", "how "))):
-            query = bounded_text(history[-1], 900) + "\n" + query
-        vector = check_vectors(await self.provider.embed([bounded_text(query, 4900)]), 1)[0]
-        async with scoped(self.pool, owner) as conn:
-            if not await self.pending(conn, course, turn):
-                return
-            rows = await hybrid(conn, course, query, row["source_ids"], self.provider.index_model, vector,
-                                self.settings.knowledge_top_k)
-        envelope, offered = context(row["question"], row["mode"], history, rows, self.settings.knowledge_context_bytes)
-        if not offered:
-            await self.finish(owner, course, turn, {}, INSUFFICIENT, [], None, started)
+        query = resolve_question(row["question"], history)
+        if not query or not ready:
+            reason = "ambiguous_followup" if not query else "insufficient_evidence"
+            await self.finish(owner, course, turn, {}, Verdict(reason=reason), None, started, timings)
             return
-        async with scoped(self.pool, owner) as conn:
-            if not await self.pending(conn, course, turn):
-                return
-        model_task = asyncio.create_task(self.provider.answer(envelope))
+        phase = perf_counter()
         try:
-            while not model_task.done():
-                done, _ = await asyncio.wait({model_task}, timeout=1)
-                if not done:
-                    async with scoped(self.pool, owner) as conn:
-                        if not await self.pending(conn, course, turn):
-                            return
-            result = model_task.result()
+            vectors = await self.guarded(owner, course, turn, lambda: self.provider.embed([bounded_text(query, 4900)]))
+            vector = check_vectors(vectors, 1)[0]
+            async with scoped(self.pool, owner) as conn:
+                if not await self.pending(conn, course, turn):
+                    return
+                rows = await hybrid(conn, course, query, row["source_ids"], self.provider.index_model, vector,
+                                    self.settings.knowledge_top_k)
+            envelope, offered = context(row["question"], row["mode"], history, rows, self.settings.knowledge_context_bytes)
         finally:
-            if not model_task.done():
-                model_task.cancel()
-                await asyncio.gather(model_task, return_exceptions=True)
-        try:
-            text, citations = validate_answer(result, offered)
-        except ProviderError as exc:
-            await self.fail(owner, turn, exc.code, started, result)
+            timings.retrieval_ms = round((perf_counter() - phase) * 1000)
+        if not offered:
+            await self.finish(owner, course, turn, {}, Verdict(reason="insufficient_evidence"), None, started, timings)
             return
-        await self.finish(owner, course, turn, offered, text, citations, result, started)
+        phase = perf_counter()
+        try:
+            result = await self.guarded(owner, course, turn, lambda: self.provider.answer(envelope))
+        finally:
+            timings.generation_ms = round((perf_counter() - phase) * 1000)
+        phase = perf_counter()
+        try:
+            verdict = validate_answer(result, offered, query)
+        except CitationError:
+            timings.grounding_us = round((perf_counter() - phase) * 1_000_000)
+            await self.fail(owner, turn, "unverified_answer", started, timings, result)
+            return
+        timings.grounding_us = round((perf_counter() - phase) * 1_000_000)
+        await self.finish(owner, course, turn, offered, verdict, result, started, timings)
 
-    async def fail(self, owner, turn, code, started, usage: Answer | None = None):
+    async def fail(self, owner, turn, code, started, timings, usage: Answer | None = None):
         async with scoped(self.pool, owner) as conn:
-            await conn.execute(f"""update {TURNS} set status = 'failed', error_code = %s, finished_at = now(),
-                elapsed_ms = %s, model = %s, input_tokens = %s, output_tokens = %s
-                where id = %s and status = 'pending'""", (code, *self.usage(started, usage), turn))
+            await self.record_failure(conn, turn, code, started, timings, usage)
+
+    async def record_failure(self, conn, turn, code, started, timings, usage):
+        await conn.execute(f"""update {TURNS} set status = 'failed', error_code = %s, finished_at = now(),
+            elapsed_ms = %s, model = %s, input_tokens = %s, output_tokens = %s,
+            retrieval_ms = %s, generation_ms = %s, grounding_us = %s where id = %s and status = 'pending'""",
+            (code, *self.usage(started, usage), *timings.params(), turn))
 
     @staticmethod
     def usage(started, usage: Answer | None):
         return (round((perf_counter() - started) * 1000), usage.model if usage else None,
                 usage.input_tokens if usage else None, usage.output_tokens if usage else None)
 
-    async def finish(self, owner, course, turn, offered, text, citations, result, started):
+    async def finish(self, owner, course, turn, offered, verdict, result, started, timings):
         async with scoped(self.pool, owner) as conn:
             await self.library.course(conn, course, active=True, lock=True)
             pending = await self.pending(conn, course, turn)
             if not pending:
                 return
-            korean = re.search(r"[가-힣]|in Korean", pending["question"], re.IGNORECASE)
-            english_requested = re.search(r"in English|영어로", pending["question"], re.IGNORECASE)
-            if not citations and korean and not english_requested:
-                text = "선택한 학습 자료에서 이 질문에 답할 만한 근거를 충분히 찾지 못했어요."
             if offered:
-                current = await many(conn, f"""select {FIELDS} {SOURCE_ROWS}
+                current = await many(conn, f"""select d.id {SOURCE_ROWS}
                     and d.id = any(%s::uuid[]) and r.embedding_model = %s""",
                     (course, [UUID(source_id) for source_id in offered], self.provider.index_model))
                 if len(current) != len(offered):
-                    await conn.execute(f"""update {TURNS} set status = 'failed', error_code = 'sources_changed',
-                        elapsed_ms = %s, model = %s, input_tokens = %s, output_tokens = %s, finished_at = now()
-                        where id = %s and status = 'pending'""",
-                        (*self.usage(started, result), turn))
+                    await self.record_failure(conn, turn, "sources_changed", started, timings, result)
                     return
-            changed = await conn.execute(f"""update {TURNS} set status = %s, answer = %s, elapsed_ms = %s,
-                model = %s, input_tokens = %s, output_tokens = %s, finished_at = now()
-                where id = %s and status = 'pending' and deadline > clock_timestamp()""",
-                ("complete" if citations else "insufficient", text, *self.usage(started, result), turn))
-            if changed.rowcount and citations:
+            text = verdict.text or abstention(pending["question"], verdict.reason)
+            changed = await conn.execute(f"""update {TURNS} set status = %s, answer = %s, error_code = %s, elapsed_ms = %s,
+                model = %s, input_tokens = %s, output_tokens = %s, retrieval_ms = %s, generation_ms = %s,
+                grounding_us = %s, finished_at = now() where id = %s and status = 'pending' and deadline > clock_timestamp()""",
+                ("complete" if verdict.citations else "insufficient", text, verdict.reason,
+                 *self.usage(started, result), *timings.params(), turn))
+            if changed.rowcount and verdict.citations:
                 async with conn.cursor() as cursor:
                     await cursor.executemany(f"""insert into {CITATIONS} (owner_id, course_id, turn_id, material_id,
                         chunk_id, revision_id, ordinal, quote_start, quote_length) values (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                        [(owner, course, turn, row["material_id"], row["chunk_id"], row["revision_id"], index, start, size)
-                         for index, (row, start, size) in enumerate(citations)])
+                        [(owner, course, turn, cite.row["material_id"], cite.row["chunk_id"], cite.row["revision_id"],
+                          index, cite.start, len(cite.quote)) for index, cite in enumerate(verdict.citations)])

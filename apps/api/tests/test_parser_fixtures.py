@@ -8,12 +8,17 @@ import pytest
 
 from ai_buddy.knowledge.parser import ProcessingError, WorkerSettings, parse_document
 
-pytestmark = pytest.mark.skipif(os.environ.get("RUN_DOCLING_FIXTURES") != "1", reason="requires parser lock, weights and OCR")
+pytestmark = [
+    pytest.mark.parser_fixture,
+    pytest.mark.skipif(os.environ.get("RUN_DOCLING_FIXTURES") != "1" and os.environ.get("RUN_SUPABASE_INTEGRATION") != "1",
+                       reason="set RUN_DOCLING_FIXTURES=1 for standalone CPU parser checks"),
+]
 
 
 @pytest.fixture(scope="module")
 def documents(tmp_path_factory):
-    settings = WorkerSettings()
+    settings = WorkerSettings(worker_database_url="postgresql://ai_buddy_worker@127.0.0.1:54322/postgres",
+                              supabase_url="http://127.0.0.1:54321", worker_storage_key="unused-by-parser")
     directory = tmp_path_factory.mktemp("local-documents")
     font = os.environ.get("KNOWLEDGE_FIXTURE_FONT", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc")
     subprocess.run([str(settings.knowledge_parser_python), str(settings.knowledge_parser_script.with_name("fixtures.py")),
@@ -52,3 +57,31 @@ async def test_real_parser_explicit_failures(documents, name, code):
     folder, settings = documents
     with pytest.raises(ProcessingError, match=code):
         await parse_document(folder / name, settings)
+
+
+async def test_parser_cannot_open_native_sockets_or_inherit_secrets(documents, tmp_path, monkeypatch):
+    folder, settings = documents
+    runtime = settings.knowledge_parser_script
+    runner = tmp_path / "probe.py"
+    test_source = tmp_path / "source.pdf"
+    test_source.write_bytes((folder / "native.pdf").read_bytes())
+    for variable in ("OPENAI_API_KEY", "WORKER_DATABASE_URL", "SUPABASE_STORAGE_KEY", "LOCKIN_TEST_SECRET"):
+        monkeypatch.setenv(variable, "synthetic-sentinel")
+    runner.write_text(f"""
+import ctypes, errno, json, os, runpy, subprocess, sys
+from pathlib import Path
+guard = runpy.run_path({str(runtime)!r})
+assert not any(name in os.environ for name in ('OPENAI_API_KEY', 'WORKER_DATABASE_URL',
+                                               'SUPABASE_STORAGE_KEY', 'LOCKIN_TEST_SECRET'))
+guard['restrict'](sys.executable, 4096, 20)
+probe = 'import ctypes, errno; libc = ctypes.CDLL(None, use_errno=True); assert libc.socket(2, 1, 0) == -1; assert ctypes.get_errno() == errno.EPERM'
+exec(probe)
+subprocess.run([sys.executable, '-I', '-c', probe], check=True)
+Path(sys.argv[2]).write_text(json.dumps({{
+    'blocks': [{{'kind': 'paragraph', 'text': 'Isolation probe completed.',
+                 'locator': {{'kind': 'page', 'start': 1}}}}],
+    'warnings': [], 'config': {{}},
+}}))
+""")
+    selected = settings.model_copy(update={"knowledge_parser_script": runner})
+    assert "Isolation probe completed" in (await parse_document(test_source, selected)).markdown

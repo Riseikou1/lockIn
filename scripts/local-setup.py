@@ -22,7 +22,7 @@ def main() -> None:
     if not args.refresh and env_path.exists():
         parser.error("root .env already exists; use --refresh to replace it")
 
-    status = subprocess.run([*CLI, "status", "-o", "json"], cwd=ROOT, stdout=subprocess.PIPE, text=True)
+    status = subprocess.run([*CLI, "status", "--output-format", "json"], cwd=ROOT, stdout=subprocess.PIPE, text=True)
     if status.returncode:
         parser.error("could not read local Supabase status; check that the stack is running")
     try:
@@ -31,6 +31,9 @@ def main() -> None:
         parser.error("the Supabase CLI returned invalid JSON status")
     if not isinstance(values, dict):
         parser.error("the Supabase CLI returned an unexpected JSON status")
+
+    if isinstance(values.get("env"), dict):
+        values = values["env"]
 
     supabase = values.get("API_URL", "")
     db_url = values.get("DB_URL", "")
@@ -48,7 +51,7 @@ def main() -> None:
                                     f"alter role ai_buddy_worker with login password '{worker_password}';\n"),
                              capture_output=True)
     if applied.returncode:
-        parser.error("could not configure API and worker roles; check psql and apply both migrations")
+        parser.error("could not configure API and worker roles; check psql and apply the repository migrations")
     database = urlunsplit((db.scheme, f"ai_buddy_api:{password}@{db.hostname}:{db.port}", db.path, db.query, ""))
     worker_db = urlunsplit((db.scheme, f"ai_buddy_worker:{worker_password}@{db.hostname}:{db.port}", db.path, db.query, ""))
     origin = "http://127.0.0.1:3000"

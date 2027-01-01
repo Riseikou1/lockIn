@@ -19,4 +19,8 @@ dev = ["pip-audit==2.10.1", "pytest==9.2.0", "pytest-asyncio==1.5.0"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 pythonpath = ["."]
-markers = ["integration: requires a prepared local Supabase stack"]
+markers = [
+    "integration: requires a prepared local Supabase stack",
+    "parser_fixture: requires the locked CPU parser, model cache and OCR",
+    "live_provider: optional synthetic check requiring authorization for paid API use",
+]

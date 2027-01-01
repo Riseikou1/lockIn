@@ -3,6 +3,7 @@ import asyncio
 import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
@@ -28,7 +29,9 @@ class LiveStack:
 @pytest.fixture
 def live(request):
     settings = Settings(max_upload_bytes=getattr(request, 'param', 1024), knowledge_provider='offline')
-    assert settings.supabase_url.startswith(("http://127.0.0.1:", "http://localhost:")), "Use a disposable local stack"
+    loopback = {"127.0.0.1", "localhost", "::1"}
+    assert urlsplit(settings.supabase_url).hostname in loopback, "Use disposable local Supabase services"
+    assert urlsplit(settings.database_url.get_secret_value()).hostname in loopback, "Use a disposable local database"
     public = settings.supabase_public_key.get_secret_value()
     admin = settings.supabase_storage_key.get_secret_value()
     admin_headers = {"apikey": admin}
