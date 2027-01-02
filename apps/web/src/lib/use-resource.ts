@@ -29,6 +29,9 @@ export function useResource<T>(path: string | null) {
   }, [path, revision, cache]);
 
   const current = state.path === path ? state : undefined;
-  const data = current?.data ?? (path && cache && cacheableResource(path) ? cache.peek<T>(path) : undefined);
+  // null is a completed empty response (for example, no study plan yet).
+  // Only undefined means that no response has arrived.
+  const data = current?.data !== undefined ? current.data
+    : (path && cache && cacheableResource(path) ? cache.peek<T>(path) : undefined);
   return { ...current, data, loading: !!path && current?.revision !== revision, refresh };
 }

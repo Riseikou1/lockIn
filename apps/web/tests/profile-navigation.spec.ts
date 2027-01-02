@@ -34,7 +34,8 @@ test('profile menu and returning to study sections reuse session summaries', asy
       const url = new URL(route.request().url());
       const path = url.pathname + url.search;
       counts.set(path, (counts.get(path) ?? 0) + 1);
-      const body = url.pathname.endsWith('/folders') ? [folder]
+      const body = url.pathname.endsWith('/study-plan') ? null
+        : url.pathname.endsWith('/folders') ? [folder]
         : url.pathname === `/v1/courses/${folder.id}` ? folder
         : url.pathname.endsWith(`/notes/${note.id}`) ? note
         : url.pathname.endsWith('/learning/notes') ? [note]
@@ -80,6 +81,14 @@ test('profile menu and returning to study sections reuse session summaries', asy
     await expect(page.getByText('Study activity will appear here as you work.')).toBeVisible();
     expect(counts.get('/v1/library/activity?kind=note')).toBe(noteRequests);
     expect(counts.get('/v1/folders')).toBe(folderRequests);
+    // A fresh account returns JSON null, which is loaded data, not a loading state.
+    await studyTools();
+    await page.getByRole('link', { name: 'Study Progress', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Study plan', exact: true })).toBeVisible();
+    await page.getByText('Create an exam plan', { exact: true }).click();
+    await expect(page.getByLabel('Start date', { exact: true })).toBeVisible();
+    await studyTools();
+    await page.getByRole('link', { name: 'Notes', exact: true }).click();
     await page.getByRole('link', { name: 'Sample folder', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Notebook', exact: true })).toBeVisible();
     await page.getByRole('button', { name: /Sample note/ }).click();
