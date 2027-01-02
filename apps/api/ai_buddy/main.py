@@ -1,7 +1,7 @@
 import asyncio
 import json
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from tempfile import SpooledTemporaryFile
 from time import perf_counter
 from typing import Annotated, Literal
@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import psycopg
-from fastapi import Depends, FastAPI, Header, Query, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -72,7 +72,20 @@ def create_app(settings: Settings | None = None, *, model_transport=None) -> Fas
                     app.state.knowledge = knowledge
                     app.state.tutor = Tutor(knowledge)
                     app.state.learning = Learning(knowledge)
-                    yield
+                    async def recheck_storage():
+                        while True:
+                            await asyncio.sleep(30)
+                            try:
+                                await app.state.library.recheck_storage()
+                            except Exception as exc:
+                                log.warning(json.dumps({"event": "storage_recheck_failed", "type": type(exc).__name__}))
+                    cleanup = asyncio.create_task(recheck_storage())
+                    try:
+                        yield
+                    finally:
+                        cleanup.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await cleanup
         finally:
             await pool.close()
 
@@ -198,6 +211,13 @@ def create_app(settings: Settings | None = None, *, model_transport=None) -> Fas
         return Response(status_code=204 if done else 202)
 
     files_path = "/v1/courses/{course}/files"
+
+    @app.delete(files_path + "/uploads/{upload_id}", status_code=204)
+    async def discard_upload(course: UUID, upload_id: UUID, identity: Identity, store: Store, background: BackgroundTasks):
+        key = await store.discard_upload(identity[0].id, course, upload_id)
+        if key:
+            background.add_task(store.clean_discarded_upload, key)
+        return Response(status_code=204)
 
     @app.get(files_path, response_model=list[Material])
     async def files(course: UUID, identity: Identity, store: Store):

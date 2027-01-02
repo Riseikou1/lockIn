@@ -1,4 +1,5 @@
 import json
+import logging
 from typing import AsyncIterator, BinaryIO
 from urllib.parse import urlencode, urlsplit
 
@@ -11,12 +12,31 @@ from .errors import AppError, StorageError
 from .models import Download, Profile
 from .validation import ValidatedFile
 
+log = logging.getLogger("uvicorn.error")
+
+
+def log_storage_failure(response: httpx.Response, method: str) -> None:
+    log.warning(json.dumps({"event": "storage_request_failed", "method": method,
+                            "status": response.status_code,
+                            "storage_request_id": response.headers.get("sb-request-id")}))
+
+
+def object_missing(response: httpx.Response) -> bool:
+    if response.status_code not in {400, 404}:
+        return False
+    try:
+        error = response.json()
+        return error.get("code") == "NoSuchKey" or (
+            str(error.get("statusCode")) == "404" and error.get("error") in {"not_found", "Object not found"}
+        )
+    except (ValueError, AttributeError):
+        return False
+
 
 def storage_headers(key: str) -> dict[str, str]:
-    headers = {"apikey": key}
-    if key.startswith("eyJ"):
-        headers["Authorization"] = f"Bearer {key}"
-    return headers
+    # Storage object routes require Authorization, including with sb_secret keys.
+    # The gateway resolves a matching apikey/Bearer pair to the server role.
+    return {"apikey": key, "Authorization": f"Bearer {key}"}
 
 
 class Supabase:
@@ -48,6 +68,7 @@ class Supabase:
             response = await self.client.request(method, f"/storage/v1{path}",
                                                  headers=self.write_headers if headers is None else headers, **kwargs)
             if not response.is_success and response.status_code not in allowed:
+                log_storage_failure(response, method)
                 raise StorageError
             return response
         except httpx.HTTPError:
@@ -67,16 +88,21 @@ class Supabase:
             try:
                 detail = response.json()
                 if str(detail.get("statusCode")) != "409" and detail.get("error") not in {"Duplicate", "ResourceAlreadyExists"}:
+                    log_storage_failure(response, "POST")
                     raise StorageError
             except (ValueError, AttributeError):
+                log_storage_failure(response, "POST")
                 raise StorageError from None
         if not await self.exists_verified(key, upload):
             raise StorageError
 
     async def exists_verified(self, key: str, upload: ValidatedFile) -> bool:
-        response = await self.storage("GET", f"/object/info/{BUCKET}/{key}", allowed=(404,))
-        if response.status_code == 404:
+        response = await self.storage("GET", f"/object/info/{BUCKET}/{key}", allowed=(400, 404))
+        if object_missing(response) or response.status_code == 404:
             return False
+        if not response.is_success:
+            log_storage_failure(response, "GET")
+            raise StorageError
         try:
             info = response.json()
             content_type = info.get("content_type", info.get("contentType", ""))
@@ -87,18 +113,15 @@ class Supabase:
         return True
 
     async def remove(self, key: str) -> None:
-        await self.storage("DELETE", f"/object/{BUCKET}", json={"prefixes": [key]})
-        state = await self.storage("GET", f"/object/info/{BUCKET}/{key}", allowed=(400, 404))
-        if state.status_code == 404:
+        response = await self.storage("DELETE", f"/object/{BUCKET}", json={"prefixes": [key]}, allowed=(400, 404))
+        if object_missing(response):
             return
-        if state.status_code == 400:
-            try:
-                error = state.json()
-                if error.get("code") == "NoSuchKey" or (str(error.get("statusCode")) == "404"
-                                                        and error.get("error") in {"not_found", "Object not found"}):
-                    return
-            except (ValueError, AttributeError):
-                pass
+        if not response.is_success:
+            log_storage_failure(response, "DELETE")
+            raise StorageError
+        state = await self.storage("GET", f"/object/info/{BUCKET}/{key}", allowed=(400, 404))
+        if state.status_code == 404 or object_missing(state):
+            return
         raise StorageError
 
     async def signed_download(self, token: str, key: str, name: str) -> Download:

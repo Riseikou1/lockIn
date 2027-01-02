@@ -178,6 +178,48 @@ def test_upload_retries_after_object_was_written(live, monkeypatch):
     recovered = put(api, course, headers, upload_id)
     assert recovered.status_code == 200, recovered.text
     assert recovered.json()["id"] == row["id"] and recovered.json()["status"] == "uploaded"
+
+
+def test_discard_failed_upload_removes_record_during_storage_outage_and_retries_cleanup(live, monkeypatch):
+    api, supa, [(owner_id, headers, *_), (_, other, *_)], _, admin = live.parts
+    course = create(api, headers)
+    upload_id = uuid4()
+    verify = Supabase.exists_verified
+    remove = Supabase.remove
+
+    async def verification_failed(*_):
+        raise StorageError
+
+    async def offline(*_):
+        raise StorageError
+
+    monkeypatch.setattr(Supabase, "exists_verified", verification_failed)
+    assert put(api, course, headers, upload_id).status_code == 503
+    [row] = api.get(f"{course}/files", headers=headers).json()
+    key = f"{owner_id}/{course.rsplit('/', 1)[1]}/{row['id']}"
+    path = f"{course}/files/uploads/{upload_id}"
+    assert api.delete(path).status_code == 401
+    assert api.delete(path, headers=other).status_code == 204
+    assert len(api.get(f"{course}/files", headers=headers).json()) == 1
+    monkeypatch.setattr(Supabase, "remove", offline)
+    assert api.delete(path, headers=headers).status_code == 204
+    assert api.delete(path, headers=headers).status_code == 204
+    assert api.get(f"{course}/files", headers=headers).json() == []
+    assert api.get("/v1/library/deletions", headers=headers).json()["files"] == []
+    assert api.get(f"{course}/files/{row['id']}/content", headers=headers).status_code == 404
+    assert supa.get(f"/storage/v1/object/info/{BUCKET}/{key}", headers=admin).is_success
+    with psycopg.connect(Settings().database_url.get_secret_value()) as db:
+        assert db.execute("select 1 from ai_buddy_private.storage_cleanup where object_key=%s", (key,)).fetchone()
+        db.execute("update ai_buddy_private.storage_cleanup set recheck_after='1970-01-01' where object_key=%s", (key,))
+    monkeypatch.setattr(Supabase, "remove", remove)
+    api.portal.call(api.app.state.library.recheck_storage, 1)
+    assert not supa.get(f"/storage/v1/object/info/{BUCKET}/{key}", headers=admin).is_success
+    with psycopg.connect(Settings().database_url.get_secret_value()) as db:
+        assert not db.execute("select 1 from ai_buddy_private.storage_cleanup where object_key=%s", (key,)).fetchone()
+    monkeypatch.setattr(Supabase, "exists_verified", verify)
+    completed_id = uuid4()
+    assert put(api, course, headers, completed_id).status_code == 200
+    assert api.delete(f"{course}/files/uploads/{completed_id}", headers=headers).status_code == 409
     assert len(api.get(f"{course}/files", headers=headers).json()) == 1
 
 

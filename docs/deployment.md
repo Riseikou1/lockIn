@@ -28,6 +28,10 @@ Run the hosted steps only with owner authorization. The upgrade reuses the exist
 
 `ALLOWED_ORIGINS` is a JSON array such as `["https://study.example.com"]`. Only the Supabase publishable key belongs in the browser environment. Keep the API role URL, Storage secret, and BYOK encryption key exclusively on the server.
 
+`SUPABASE_STORAGE_KEY` must be the project's server secret (`sb_secret_…`) or legacy `service_role` key. The API sends it in both the `apikey` and matching Bearer headers for Storage object operations. When diagnosing hosted upload errors, compare this Render value with the working server-only local setting; do not use the browser publishable key here. Storage failures log the HTTP status and provider request ID without key values or response bodies.
+
+Failed uploads use a separate discard endpoint: it removes the failed reservation and queues a durable Storage recheck in one transaction. Cleanup runs after the response, and the API checks due records every 30 seconds. Failed cleanup is retried automatically; no extra service or migration is required. Existing uploaded files keep their deletion confirmation and access-revocation behavior.
+
 ### Provider profiles and navigation
 
 The account menu and Settings show the signed-in provider's name and shared profile photo. Linked accounts use their most recently signed-in identity. Accounts without a photo or shared email fall back to initials and the provider name. Profile metadata is presentation data and is never used for authorization.

@@ -136,8 +136,63 @@ class Library:
                 await self.touch_course(conn, course)
                 row = (await self.material_processing(conn, course, row["id"]))[0]
         if progress == "failed":
-            raise AppError(503, "upload_pending", "Storage could not confirm the upload. Retry with the same file or remove the pending entry.")
+            raise AppError(503, "upload_pending", "The upload couldn't finish. Try again or remove it.")
         return row
+
+    async def discard_upload(self, owner: UUID, course: UUID, upload_id: UUID) -> str | None:
+        """Remove a failed reservation without making the user wait for Storage."""
+        async with scoped(self.pool, owner) as conn:
+            await self.course(conn, course, lock=True, required=False)
+            row = await one(conn, """select * from public.materials
+                where course_id = %s and request_id = %s for update""", (course, upload_id))
+            if row is None:
+                return None
+            if row["status"] not in {"failed", "uploading"}:
+                raise AppError(409, "upload_completed", "This upload has completed. Refresh the library to view it.")
+            # Keep a durable late-write recheck even if Storage or the API restarts.
+            await conn.execute("""insert into ai_buddy_private.storage_cleanup (object_key) values (%s)
+                on conflict (object_key) do update set recheck_after = excluded.recheck_after""", (row["object_key"],))
+            await conn.execute("delete from public.materials where id = %s", (row["id"],))
+            await self.touch_course(conn, course)
+            return row["object_key"]
+
+    async def clean_discarded_upload(self, key: str) -> None:
+        try:
+            async with asyncio.timeout(8):
+                await self.storage.remove(key)
+        except (StorageError, TimeoutError):
+            pass  # The durable recheck will retry; the failed upload stays removed.
+
+    async def recheck_storage(self, limit: int = 10) -> None:
+        # Addresses are generated from immutable owner/course/material UUIDs.
+        async with self.pool.connection() as conn:
+            keys = await many(conn, """select object_key from ai_buddy_private.storage_cleanup
+                where recheck_after <= now() order by recheck_after, object_key limit %s""", (limit,))
+        for entry in keys:
+            key = entry["object_key"]
+            try:
+                owner, course, material = (UUID(value) for value in key.split('/'))
+                if key != f"{owner}/{course}/{material}":
+                    continue
+            except (ValueError, AttributeError):
+                continue
+            async with scoped(self.pool, owner) as conn:
+                claim = await one(conn, """select object_key from ai_buddy_private.storage_cleanup
+                    where object_key = %s and recheck_after <= now() for update skip locked""", (key,))
+                if claim is None:
+                    continue
+                if await one(conn, "select 1 from public.materials where object_key = %s", (key,)):
+                    await conn.execute("""update ai_buddy_private.storage_cleanup
+                        set recheck_after = now() + interval '24 hours' where object_key = %s""", (key,))
+                    continue
+                try:
+                    async with asyncio.timeout(8):
+                        await self.storage.remove(key)
+                except (StorageError, TimeoutError):
+                    await conn.execute("""update ai_buddy_private.storage_cleanup
+                        set recheck_after = now() + interval '1 minute' where object_key = %s""", (key,))
+                else:
+                    await conn.execute("delete from ai_buddy_private.storage_cleanup where object_key = %s", (key,))
 
     async def downloadable(self, owner: UUID, course: UUID, material: UUID):
         async with scoped(self.pool, owner) as conn:

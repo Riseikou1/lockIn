@@ -35,6 +35,8 @@ For AI Chat, choose general, document, or folder context. Use **Summarize entire
 
 Deleting a file immediately closes access and permanently removes its original and derived file records when Storage confirms removal. If Storage is unavailable, retry from **My Library → Pending deletions**. Notes, quiz history, and conversation text remain accessible. Citations and attachments to deleted files become unavailable.
 
+Remove a failed upload with one click. Its entry disappears immediately; any leftover object is cleaned up in the background, with a durable recheck after an interruption. Upload authentication supports both Supabase secret keys and legacy service-role keys.
+
 ## Verify
 
 ```sh

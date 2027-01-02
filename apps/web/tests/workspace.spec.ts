@@ -46,7 +46,7 @@ test('student persists, downloads and manages private course materials', async (
     const picker = page.getByTestId('material-picker');
     await picker.setInputFiles({ name: 'fake.pdf', mimeType: 'application/pdf', buffer: Buffer.from('This is not a PDF.') });
     await expect(page.getByRole('list', { name: 'Upload progress' }).getByRole('alert')).toContainText('does not match its extension');
-    await page.getByRole('button', { name: 'Dismiss upload message for fake.pdf' }).click();
+    await page.getByRole('button', { name: 'Remove failed upload fake.pdf' }).click();
     const content = '# Week 1\nRead Chapter Two.\n';
     await picker.setInputFiles([
       { name: 'lecture.md', mimeType: 'text/markdown', buffer: Buffer.from(content) },

@@ -89,6 +89,7 @@ export function CourseDetail({ courseId }: { courseId: string }) {
   const [downloading, setDownloading] = useState<string>();
   const [announcement, setAnnouncement] = useState('');
   const [actionError, setActionError] = useState('');
+  const [removingUploads, setRemovingUploads] = useState<string[]>([]);
   const input = useRef<HTMLInputElement>(null);
   const running = useRef(false);
   const [dragging, setDragging] = useState(false);
@@ -197,6 +198,20 @@ export function CourseDetail({ courseId }: { courseId: string }) {
     finally { setDownloading(undefined); }
   }
 
+  async function discardUpload(uploadId: string, folder = courseId) {
+    setRemovingUploads((items) => [...items, uploadId]);
+    setActionError('');
+    try {
+      await api(`/courses/${folder}/files/uploads/${uploadId}`, { method: 'DELETE' });
+      setTransfer((items) => items.filter(({ id }) => id !== uploadId));
+      setAnnouncement('');
+    } catch (cause) { setActionError(errorText(cause)); }
+    finally {
+      setRemovingUploads((items) => items.filter((id) => id !== uploadId));
+      files.refresh(); placed.refresh();
+    }
+  }
+
   return <>
     <Link href={documentId ? folderHref(libraryParent && folders.data?.some(({ id }) => id === libraryParent) ? libraryParent : courseId) :
       course.data?.parent_id ? folderHref(course.data.parent_id) : '/workspace/courses'} className="text-link back-link">
@@ -285,8 +300,10 @@ export function CourseDetail({ courseId }: { courseId: string }) {
               </>}
             </div>
             {item.status === 'failed' && <div className="file-actions">
-              <Button variant="secondary" size="small" disabled={uploading || !active} onClick={() => void send([{ ...item, progress: 0, status: 'queued' }])}>{t('Retry upload', '업로드 재시도')}</Button>
-              <Button variant="ghost" size="icon" aria-label={`Dismiss upload message for ${item.file.name}`} onClick={() => setTransfer((entries) => entries.filter(({ id }) => id !== item.id))}><X size={17} aria-hidden /></Button>
+              <Button variant="secondary" size="small" disabled={uploading || !active || removingUploads.includes(item.id)} onClick={() => void send([{ ...item, progress: 0, status: 'queued' }])}>{t('Retry upload', '업로드 재시도')}</Button>
+              <Button variant="ghost" size="icon" disabled={removingUploads.includes(item.id)}
+                aria-label={t(`Remove failed upload ${item.file.name}`, `실패한 업로드 ${item.file.name} 제거`)}
+                onClick={() => void discardUpload(item.id)}><X size={17} aria-hidden /></Button>
             </div>}
           </li>)}
         </ul>}
@@ -295,7 +312,8 @@ export function CourseDetail({ courseId }: { courseId: string }) {
         {active && !placed.data && placed.loading && <Skeleton />}
         {(active ? placed.data : files.data)?.length === 0 && <EmptyState icon={FolderOpen} title={t('No materials yet', '자료가 없습니다')} description={t('Upload a document to start studying.', '문서를 업로드하여 학습을 시작하세요.')} />}
         {!!(active ? placed.data : files.data)?.length && <ul className="file-list" aria-label={t('Course materials', '폴더 자료')}>
-          {(active ? placed.data : files.data)?.map((file) => <li className="file-row" key={file.id}>
+          {(active ? placed.data : files.data)?.filter((file) => file.status === 'uploaded' || !transfer.some(({ id }) => id === file.upload_id))
+            .map((file) => <li className="file-row" key={file.id}>
             <span className="file-icon"><FileText size={21} strokeWidth={1.6} aria-hidden /></span>
             <div className="file-info">{file.status === 'uploaded' ?
               <Link className="text-link" href={documentHref(file)}>{file.display_name}</Link> : <strong>{file.display_name}</strong>}
@@ -333,9 +351,10 @@ export function CourseDetail({ courseId }: { courseId: string }) {
               {active && (file.status === 'failed' || file.status === 'uploading') && !transfer.some(({ id }) => id === file.upload_id) && <RetryFile file={file} disabled={uploading} onSelect={(replacement) => {
                 void send([{ id: file.upload_id, file: replacement, status: 'queued', progress: 0 }]);
               }} />}
-              <Button variant="ghost" size="icon" className="danger-text" disabled={uploading} title={file.status === 'deleting' ? 'Retry deletion' : 'Delete'}
+              <Button variant="ghost" size="icon" className="danger-text" disabled={uploading || removingUploads.includes(file.upload_id)} title={file.status === 'deleting' ? 'Retry deletion' : 'Delete'}
                 aria-label={file.status === 'deleting' ? t(`Retry deletion of ${file.display_name}`, `${file.display_name} 삭제 재시도`) : t(`Delete ${file.display_name}`, `${file.display_name} 삭제`)}
-                onClick={() => setModal({ kind: 'file-delete', file })}><Trash2 size={17} aria-hidden /></Button>
+                onClick={() => file.status === 'failed' || file.status === 'uploading'
+                  ? void discardUpload(file.upload_id, file.course_id) : setModal({ kind: 'file-delete', file })}><Trash2 size={17} aria-hidden /></Button>
             </div>
           </li>)}
         </ul>}

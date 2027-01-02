@@ -149,6 +149,15 @@ function HomeUpload({ folders, files, onClose }: { folders: Course[]; files: Fil
           <strong>{file.name}</strong><span>{formatSize(file.size)}</span>
           {busy && !done && !error && <progress value={progress} max={100} aria-label={file.name} />}
           {done && <span>{t('Uploaded', '완료')}</span>}{error && <p className="danger-text" role="alert">{error}</p>}
+          {error && resolved && <Button type="button" variant="ghost" size="small" disabled={busy}
+            aria-label={t(`Remove failed upload ${file.name}`, `실패한 업로드 ${file.name} 제거`)} onClick={() => void (async () => {
+              setBusy(true); setError('');
+              try {
+                await api(`/courses/${resolved}/files/uploads/${id}`, { method: 'DELETE' });
+                setEntries((items) => items.filter((item) => item.id !== id));
+              } catch (cause) { setError(errorText(cause)); }
+              finally { setBusy(false); }
+            })()}>{t('Remove', '제거')}</Button>}
         </li>)}
       </ul>
       {error && <ErrorState message={error} />}
