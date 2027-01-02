@@ -107,5 +107,6 @@ def create_browser_app():
     settings = Settings()
     if not settings.supabase_url.startswith(("http://127.0.0.1:", "http://localhost:")):
         raise RuntimeError("Mock provider browser tests require a disposable local Supabase stack.")
-    return create_app(settings.model_copy(update={"byok_encryption_key": TEST_ENCRYPTION}),
+    return create_app(settings.model_copy(update={"byok_encryption_key": TEST_ENCRYPTION,
+        "dodo_api_key": None, "dodo_webhook_key": None, "openai_api_key": None}),
                       model_transport=httpx.MockTransport(MockProviders().handle))

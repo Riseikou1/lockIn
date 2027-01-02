@@ -2,6 +2,8 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from typing import Literal
+
 from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -52,8 +54,31 @@ class Settings(BaseSettings):
     allowed_origins: list[str] = Field(min_length=1)
     max_upload_bytes: int = Field(default=25 * 1024**2, ge=1, le=50 * 1024**2)
     download_ttl_seconds: int = Field(default=60, ge=15, le=300)
+    openai_api_key: SecretStr | None = None
+    dodo_api_key: SecretStr | None = Field(default=None, validation_alias=AliasChoices("DODO_PAYMENTS_API_KEY", "DODO_API_KEY"))
+    dodo_webhook_key: SecretStr | None = Field(default=None, validation_alias=AliasChoices("DODO_PAYMENTS_WEBHOOK_KEY", "DODO_WEBHOOK_SECRET"))
+    dodo_environment: Literal["test_mode", "live_mode"] = "test_mode"
+    dodo_product_id: str = "pdt_0NvOv6FBRVyuZHSuY31Oy"
+    app_site_url: str | None = Field(default=None, validation_alias=AliasChoices("APP_SITE_URL", "NEXT_PUBLIC_SITE_URL"))
+    pro_ai_model: str = "gpt-6.1-terra"
+    pro_daily_requests: int = Field(default=100, ge=1, le=10000)
+    pro_daily_output_tokens: int = Field(default=100000, ge=8192, le=10000000)
+    pro_max_output_tokens: int = Field(default=8192, ge=1024, le=32000)
+    pro_max_input_chars: int = Field(default=64000, ge=8000, le=200000)
 
     _supabase_origin = field_validator("supabase_url")(origin)
+
+    @field_validator("app_site_url")
+    @classmethod
+    def validate_site(cls, value: str | None) -> str | None:
+        return origin(value) if value else None
+
+    @field_validator("pro_ai_model")
+    @classmethod
+    def validate_pro_model(cls, value: str) -> str:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,99}", value):
+            raise ValueError("PRO_AI_MODEL must be a valid OpenAI model ID")
+        return value
 
     @field_validator("allowed_origins")
     @classmethod

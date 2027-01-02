@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from pydantic import Field, SecretStr, StringConstraints
 
 from .ai import Adapter, MODELS, NAMES, Message, Provider, model_for
+from .billing import ManagedAdapter
 from .database import many, one, scoped
 from .errors import AppError
 from .knowledge.providers import ProviderError
@@ -90,12 +91,14 @@ class Keyring:
 
 
 class Credentials:
-    def __init__(self, pool, client, settings):
+    def __init__(self, pool, client, settings, billing=None):
         self.pool = pool
         self.client = client
         self.keyring = Keyring(settings.byok_encryption_key, settings.byok_key_version, settings.byok_previous_keys)
         self.slots = asyncio.Semaphore(4)
         self.active_owners: set[UUID] = set()
+        self.billing = billing
+        self.settings = settings
 
     @asynccontextmanager
     async def slot(self, owner: UUID):
@@ -112,6 +115,13 @@ class Credentials:
         async with scoped(self.pool, owner) as conn:
             rows = await many(conn, f"select {METADATA} from {KEYS} order by provider")
             selected = await one(conn, f"select provider from {DEFAULTS}")
+            try:
+                mode = await self.billing.mode(conn) if self.billing else "byok"
+            except AppError as exc:
+                if exc.code not in {"pro_required", "managed_unavailable"}:
+                    raise
+                mode = "byok"
+            managed = bool(await self.billing.entitled(conn)) if self.billing else False
         return {
             "catalog": [{"id": provider, "name": NAMES[provider], "models": [
                 *models, *[model_for(provider, row["model"]) for row in rows
@@ -121,9 +131,16 @@ class Credentials:
                              "validated_at": row["validated_at"], "status": "invalid" if row["invalid"] else "connected"}
                             for row in rows],
             "default_provider": selected["provider"] if selected else None,
+            "access_mode": mode,
+            "managed": {"active": managed, "provider": "openai", "model": self.settings.pro_ai_model,
+                        "vision": model_for("openai", self.settings.pro_ai_model).vision},
         }
 
     async def selection(self, conn, provider=None, model=None):
+        if self.billing and await self.billing.mode(conn) == "pro":
+            if provider not in {None, "openai"} or model not in {None, self.settings.pro_ai_model}:
+                raise AppError(422, "managed_model_unavailable", "Choose the included Pro model, or switch to your own API key in Settings.")
+            return "openai", self.settings.pro_ai_model
         row = await one(conn, f"""select c.{METADATA.replace(", ", ", c.")} from {KEYS} c
             where c.provider = coalesce(%s, (select provider from {DEFAULTS}))""", (provider,))
         if not row:
@@ -134,16 +151,24 @@ class Credentials:
 
     @asynccontextmanager
     async def use(self, owner, provider=None, model=None):
+        row = None
         async with scoped(self.pool, owner) as conn:
             provider, model = await self.selection(conn, provider, model)
-            row = await one(conn, f"select * from {KEYS} where provider = %s", (provider,))
-            if not row:
-                raise not_connected()
-            key = self.keyring.decrypt(owner, row)
+            managed = self.billing and await self.billing.mode(conn) == "pro"
+            if managed:
+                key = self.settings.openai_api_key.get_secret_value()
+            else:
+                row = await one(conn, f"select * from {KEYS} where provider = %s", (provider,))
+                if not row:
+                    raise not_connected()
+                key = self.keyring.decrypt(owner, row)
         try:
-            yield Adapter(self.client, provider, model_for(provider, model), key)
+            if managed:
+                yield ManagedAdapter(self.client, provider, model_for(provider, model), key, billing=self.billing, owner=owner)
+            else:
+                yield Adapter(self.client, provider, model_for(provider, model), key)
         except AppError as exc:
-            if exc.code == "provider_key_rejected":
+            if exc.code == "provider_key_rejected" and row is not None:
                 async with scoped(self.pool, owner) as conn:
                     await conn.execute(f"update {KEYS} set invalid = true where provider = %s and nonce = %s",
                                        (provider, row["nonce"]))

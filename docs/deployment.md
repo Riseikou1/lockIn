@@ -44,12 +44,41 @@ Remove obsolete environment variables at the authorized cutover:
 
 - `WORKER_DATABASE_URL`, `WORKER_STORAGE_KEY`
 - `KNOWLEDGE_PARSER_PYTHON`, `KNOWLEDGE_PARSER_SCRIPT`, `KNOWLEDGE_SCRATCH_DIR`, `KNOWLEDGE_MODEL_CACHE`, `KNOWLEDGE_OCR_LANGUAGES`, `KNOWLEDGE_CPU_THREADS`, `KNOWLEDGE_PARSER_MEMORY_MIB`, `KNOWLEDGE_PARSE_TIMEOUT`, `KNOWLEDGE_MAX_PAGES`, `KNOWLEDGE_CHUNK_TOKENS`, `KNOWLEDGE_CHUNK_OVERLAP`, and `TESSDATA_PREFIX`
-- `KNOWLEDGE_PROVIDER`, `KNOWLEDGE_PARSE_ONLY`, `OPENAI_API_KEY`, `KNOWLEDGE_CHAT_MODEL`, `KNOWLEDGE_EMBEDDING_MODEL`, `KNOWLEDGE_TOP_K`, `KNOWLEDGE_CONTEXT_BYTES`, `KNOWLEDGE_TURNS_PER_HOUR`
+- `KNOWLEDGE_PROVIDER`, `KNOWLEDGE_PARSE_ONLY`, `KNOWLEDGE_CHAT_MODEL`, `KNOWLEDGE_EMBEDDING_MODEL`, `KNOWLEDGE_TOP_K`, `KNOWLEDGE_CONTEXT_BYTES`, `KNOWLEDGE_TURNS_PER_HOUR`
 - The `python -m ai_buddy.maintenance` Render cron command, the worker start command, and their service-specific caches and environment groups after cutover verification
 
 ### Future encryption rotation
 
 Deploy the new key in `BYOK_ENCRYPTION_KEY` with an incremented `BYOK_KEY_VERSION`. Retain each previous secret in the server-only JSON `BYOK_PREVIOUS_KEYS`, keyed by its version such as `{"1":"<old-key>"}`. Old connections remain readable. A replaced connection is saved with the active version. An administrator can count surviving versions using `select key_version, count(*) from ai_buddy_private.ai_credentials group by key_version;`. Retire previous secrets only after no active rows need them and after accounting for your restore policy.
+
+## Dodo monthly subscriptions
+
+The server is configured for product `pdt_0NvOv6FBRVyuZHSuY31Oy`. Product selection, quantity, account binding, and return URLs are supplied by the server. Dodo's hosted checkout collects payment details; LockIn does not collect card information. The configured product must have a recurring price with a payment frequency of **1 Month**. The subscription's total duration is a separate product setting: use Dodo's recommended long duration for renewal until cancellation, or a one-month total duration if it should expire after one paid month. The checkout disables free trials. [Dodo subscription guide](https://docs.dodopayments.com/developer-resources/subscription-integration-guide)
+
+1. Apply `supabase/migrations/20270102055858_dodo_subscriptions.sql` through the approved migration pipeline before deploying billing-enabled API configuration. All six new tables stay in `ai_buddy_private`, with account-scoped RLS and no `anon` or `authenticated` grants. Do not add this schema to exposed Data API schemas.
+2. Set these **Render server variables**, preserving the existing BYOK encryption secret:
+
+   | Variable | Value |
+   | --- | --- |
+   | `OPENAI_API_KEY` | The owner's server-side OpenAI key already used in local `.env` |
+   | `DODO_PAYMENTS_API_KEY` | API key from the matching Dodo test or live account |
+   | `DODO_PAYMENTS_WEBHOOK_KEY` | Signing secret for this webhook endpoint |
+   | `DODO_ENVIRONMENT` | `test_mode` first; `live_mode` for live checkout |
+   | `DODO_PRODUCT_ID` | `pdt_0NvOv6FBRVyuZHSuY31Oy` (also the code default) |
+   | `APP_SITE_URL` | `https://lockin-plum.vercel.app` (the exact frontend origin) |
+   | `PRO_AI_MODEL` | Included model ID; defaults to `gpt-6.1-terra` |
+   | `PRO_DAILY_REQUESTS` | Defaults to `100` per account per UTC day |
+   | `PRO_DAILY_OUTPUT_TOKENS` | Defaults to `100000` per account per UTC day |
+   | `PRO_MAX_OUTPUT_TOKENS` | Defaults to `8192` per provider call |
+   | `PRO_MAX_INPUT_CHARS` | Defaults to `64000` per provider call |
+
+   `DODO_API_KEY` and `DODO_WEBHOOK_SECRET` are accepted aliases. Test and live environments use separate keys and product catalogs. No payment or OpenAI secret belongs in Vercel `NEXT_PUBLIC_` variables. Checkout stays disabled until the Dodo API key, signing secret, and managed OpenAI key are configured. Subscription management and webhook processing continue if the OpenAI key is temporarily unavailable.
+3. In Dodo, add webhook URL `https://lockin-pptb.onrender.com/v1/billing/webhook` and subscribe to subscription, payment, refund, and dispute events. Add the signing secret to Render. The API verifies the raw request signature and timestamp using the official Dodo SDK and Standard Webhooks, then reads the current subscription and successful payments from Dodo. [Webhook setup](https://docs.dodopayments.com/developer-resources/webhooks)
+4. Deploy the API and frontend. Complete a test checkout with Dodo's test payment methods, confirm Pro activation and managed AI using a dedicated authorized test key, then verify cancellation and failed renewal behavior. To enable live billing, switch the server environment and keys to `live_mode` and use the live product ID. The test suite uses mocks; it never charges a card or invokes the real owner OpenAI key.
+
+Only successful, positive-value payments with a matching subscription service period grant access. A redirect or query string never grants Pro. The webhook checks a persisted checkout nonce and account ID, deduplicates events, serializes provider refreshes, and reads current provider state so delayed events cannot restore cancelled access. Full refunds and unresolved/lost disputes remove the affected payment's entitlement; partial refunds retain it. Cancellation scheduled for period end preserves the verified paid period. Failed renewals never extend it. [Subscription webhook fields](https://docs.dodopayments.com/developer-resources/webhooks/intents/subscription)
+
+Every managed provider call reserves its maximum output allowance atomically before the owner's key can be used. Confirmed usage refunds unused output tokens; interrupted or unreported usage keeps the reservation. The call count and output limits survive restarts and apply across all API workers. Chat, notes, quizzes, flashcards, and explanations share these limits. Pro supports only the server-configured model. Users can explicitly switch to their own provider keys, whose billing and model choices remain separate. These allowances cap requests/output, not a guaranteed monetary spend; review provider costs before choosing production limits.
 
 ## One-time reconciliation
 

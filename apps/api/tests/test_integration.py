@@ -28,7 +28,8 @@ class LiveStack:
 
 @pytest.fixture
 def live(request):
-    settings = Settings(max_upload_bytes=getattr(request, 'param', 1024), byok_encryption_key=TEST_ENCRYPTION)
+    settings = Settings(max_upload_bytes=getattr(request, 'param', 1024), byok_encryption_key=TEST_ENCRYPTION,
+                        dodo_api_key=None, dodo_webhook_key=None, openai_api_key=None)
     loopback = {"127.0.0.1", "localhost", "::1"}
     assert urlsplit(settings.supabase_url).hostname in loopback, "Use disposable local Supabase services"
     assert urlsplit(settings.database_url.get_secret_value()).hostname in loopback, "Use a disposable local database"

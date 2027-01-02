@@ -34,7 +34,10 @@ test('profile menu and returning to study sections reuse session summaries', asy
       const url = new URL(route.request().url());
       const path = url.pathname + url.search;
       counts.set(path, (counts.get(path) ?? 0) + 1);
-      const body = url.pathname.endsWith('/study-plan') ? null
+      const body = url.pathname.endsWith('/billing/status') ? { configured: false, active: false, status: 'none',
+        environment: 'test_mode', model: 'gpt-6.1-terra', daily_request_limit: 100, daily_output_token_limit: 100000,
+        requests_today: 0, access_mode: 'byok', can_manage: false, price: null }
+        : url.pathname.endsWith('/study-plan') ? null
         : url.pathname.endsWith('/folders') ? [folder]
         : url.pathname === `/v1/courses/${folder.id}` ? folder
         : url.pathname.endsWith(`/notes/${note.id}`) ? note

@@ -558,6 +558,7 @@ button:disabled { cursor: wait; opacity: .6; }
 .access-option h3 { font-weight: 720; margin-block: 6px; }
 .access-option h3 span { margin-left: 3px; }
 .access-option p { color: var(--muted-foreground); margin-bottom: 10px; }
+.subscription-access > button { margin: 6px 6px 0 0; }
 .provider-tabs, .connection-actions { display: flex; flex-wrap: wrap; gap: 7px; }
 .connection-form { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
 .connection-form label { display: grid; gap: 5px; }

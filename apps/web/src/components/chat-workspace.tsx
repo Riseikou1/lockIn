@@ -60,18 +60,22 @@ export function ChatWorkspace({ context, initialThread }: { context?: Context; i
   const list = (threads.data ?? []).filter((item) => !context || item.scope === context.scope && item.target_id === context.targetId);
   const currentScope = thread?.scope ?? scope;
   const currentTarget = thread?.target_id ?? target;
-  const connected = connections.data?.connections.filter((item) => item.status === 'connected') ?? [];
-  const activeProvider = provider ?? connections.data?.default_provider ?? undefined;
+  const managed = connections.data?.managed;
+  const usingPro = connections.data?.access_mode === 'pro' && managed?.active;
+  const connected = usingPro ? [{ provider: 'openai' as const, model: managed.model, status: 'connected' as const }]
+    : connections.data?.connections.filter((item) => item.status === 'connected') ?? [];
+  const activeProvider = usingPro ? 'openai' : provider ?? connections.data?.default_provider ?? undefined;
   const connection = connected.find((item) => item.provider === activeProvider);
-  const available = useResource<{ models: Model[] }>(connection ? `/ai/connections/${activeProvider}/models` : null);
-  const catalogs = connections.data?.catalog.map((item) => {
+  const available = useResource<{ models: Model[] }>(connection && !usingPro ? `/ai/connections/${activeProvider}/models` : null);
+  const catalogs = usingPro ? [{ id: 'openai' as const, name: 'OpenAI · Pro', models: [{ id: managed.model, name: managed.model, vision: managed.vision ?? true }] }]
+    : connections.data?.catalog.map((item) => {
     if (item.id !== activeProvider || !available.data) return item;
     const models = available.data.models;
     const saved = item.models.filter((choice) => choice.id === connection?.model && !models.some((entry) => entry.id === choice.id));
     return { ...item, models: [...saved, ...models] };
   });
   const catalog = catalogs?.find((item) => item.id === activeProvider);
-  const actualModel = model || connection?.model || '';
+  const actualModel = usingPro ? managed.model : model || connection?.model || '';
   const canSeeImages = !!catalog?.models.find((item) => item.id === actualModel)?.vision;
   const needsConsent = currentScope !== 'general' || attachments.length > 0;
   const allTurns = history.data ?? [];

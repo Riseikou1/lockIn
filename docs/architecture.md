@@ -10,7 +10,7 @@
 | Whole-folder work | No complete folder synthesis | Snapshot, incremental file summaries, coverage states, and a final streamed synthesis. A refresh can resume from persisted progress |
 | Page explanations | Background worker leases | One page or section per explicit request. Completed units are cached by source revision, language, model, detail, and image setting |
 | Deletion | Trash, deferred Storage reconciliation, worker retries | Permanent removal with a committed access fence before Storage deletion. User-visible retry list, plus an operator-run reconciliation command for legacy records |
-| Billing | Future design | Informational LockIn Pro placeholder |
+| Billing | Future design | Account-bound Dodo checkout, signed webhooks, verified paid periods, customer portal, and metered managed AI |
 
 ## Request paths
 

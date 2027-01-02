@@ -26,9 +26,7 @@ create table storage.objects (bucket_id text, name text);
 alter table storage.objects enable row level security;
 SQL
 for migration in supabase/migrations/*.sql; do
-  case "$migration" in
-    *byok_request_workspace.sql) continue ;;
-  esac
+  [[ "$migration" < "supabase/migrations/20270101194500_byok_request_workspace.sql" ]] || continue
   "${psql[@]}" -d "$target" -1 -f "$migration" >/dev/null
 done
 "${psql[@]}" -d "$target" <<'SQL'
@@ -47,7 +45,10 @@ values ('11111111-1111-4111-8111-111111111111','22222222-2222-4222-8222-22222222
 insert into ai_buddy_private.storage_cleanup (object_key)
 values ('11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222/44444444-4444-4444-8444-444444444444');
 SQL
-"${psql[@]}" -d "$target" -1 -f supabase/migrations/20270101194500_byok_request_workspace.sql
+for migration in supabase/migrations/*.sql; do
+  [[ "$migration" < "supabase/migrations/20270101194500_byok_request_workspace.sql" ]] && continue
+  "${psql[@]}" -d "$target" -1 -f "$migration"
+done
 "${psql[@]}" -d "$target" <<'SQL'
 do $$ begin
   assert (select title from public.courses) = 'Retained course';
@@ -58,6 +59,8 @@ do $$ begin
   assert (select count(*) from ai_buddy_private.storage_cleanup) = 1;
   assert not has_table_privilege('authenticated','ai_buddy_private.ai_credentials','SELECT');
   assert not has_table_privilege('anon','ai_buddy_private.chat_turns','SELECT');
+  assert not has_table_privilege('authenticated','ai_buddy_private.billing_subscriptions','SELECT');
+  assert (select relrowsecurity from pg_class where oid='ai_buddy_private.billing_ai_usage'::regclass);
 end $$;
 SQL
-printf 'M4 to M5 test upgrade preserved Trash files, notes, and Storage records, and released the legacy job lease.\n'
+printf 'Workspace upgrade preserved legacy data, released worker leases, and kept billing tables private.\n'

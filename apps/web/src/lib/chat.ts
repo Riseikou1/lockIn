@@ -6,6 +6,8 @@ export type Connections = {
   catalog: { id: Provider; name: string; models: Model[] }[];
   connections: { provider: Provider; model: string; status: 'connected' | 'invalid'; masked: string; validated_at: string }[];
   default_provider: Provider | null;
+  access_mode?: 'pro' | 'byok';
+  managed?: { active: boolean; provider: 'openai'; model: string; vision?: boolean };
 };
 export type Scope = 'general' | 'document' | 'folder';
 export type Thread = {

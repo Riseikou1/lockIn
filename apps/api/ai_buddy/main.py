@@ -1,7 +1,7 @@
 import asyncio
 import json
 import logging
-from contextlib import asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from tempfile import SpooledTemporaryFile
 from time import perf_counter
 from typing import Annotated, Literal
@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import psycopg
+from dodopayments import AsyncDodoPayments
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -25,6 +26,7 @@ from .errors import AppError, StorageError
 from .folders import folder_routes
 from .chat import Chat, chat_routes
 from .credentials import Credentials, credential_routes
+from .billing import Billing, billing_routes
 from .knowledge.processing import ProcessingService
 from .knowledge.repository import Knowledge
 from .knowledge.routes import knowledge_routes
@@ -48,7 +50,7 @@ def error_response(request: Request, status: int, code: str, message: str) -> JS
                         status, headers=headers)
 
 
-def create_app(settings: Settings | None = None, *, model_transport=None) -> FastAPI:
+def create_app(settings: Settings | None = None, *, model_transport=None, billing_transport=None) -> FastAPI:
     settings = settings or Settings()
 
     @asynccontextmanager
@@ -64,8 +66,17 @@ def create_app(settings: Settings | None = None, *, model_transport=None) -> Fas
                 app.state.library = Library(pool, supabase)
                 app.state.upload_slots = asyncio.Semaphore(4)
                 async with httpx.AsyncClient(timeout=httpx.Timeout(17, connect=4), trust_env=False,
-                                             limits=httpx.Limits(max_connections=12), transport=model_transport) as model_client:
-                    app.state.credentials = Credentials(pool, model_client, settings)
+                                             limits=httpx.Limits(max_connections=12), transport=model_transport) as model_client, AsyncExitStack() as stack:
+                    dodo = None
+                    if settings.dodo_api_key:
+                        dodo = await stack.enter_async_context(AsyncDodoPayments(
+                            bearer_token=settings.dodo_api_key.get_secret_value(),
+                            webhook_key=settings.dodo_webhook_key.get_secret_value() if settings.dodo_webhook_key else None,
+                            environment=settings.dodo_environment, base_url=None, max_retries=0,
+                            http_client=httpx.AsyncClient(timeout=10, trust_env=False, transport=billing_transport),
+                        ))
+                    app.state.billing = Billing(pool, dodo, settings)
+                    app.state.credentials = Credentials(pool, model_client, settings, app.state.billing)
                     app.state.processing = ProcessingService(app.state.library)
                     app.state.chat = Chat(pool, app.state.credentials, app.state.processing)
                     knowledge = Knowledge(pool, app.state.library, app.state.credentials)
@@ -153,6 +164,7 @@ def create_app(settings: Settings | None = None, *, model_transport=None) -> Fas
     app.include_router(folder_routes(auth))
     app.include_router(study_plan_routes(auth))
     app.include_router(explanation_routes(auth))
+    app.include_router(billing_routes(auth))
 
     @app.get("/healthz")
     async def health() -> dict[str, str]:
@@ -170,6 +182,9 @@ def create_app(settings: Settings | None = None, *, model_transport=None) -> Fas
             await conn.execute("select note_id from ai_buddy_private.learning_note_attachments limit 0")
             await conn.execute("select revision from ai_buddy_private.study_plans limit 0")
             await conn.execute("select version from ai_buddy_private.explanation_jobs limit 0")
+            if request.app.state.billing.enabled:
+                await conn.execute("select paid_until from ai_buddy_private.billing_subscriptions limit 0")
+                await conn.execute("select output_tokens from ai_buddy_private.billing_ai_usage limit 0")
         service = request.app.state.supabase
         request.state.dependency = "auth"
         response = await service.client.get("/auth/v1/health", headers={"apikey": service.public_key})

@@ -48,12 +48,8 @@ test('student connects a provider and streams, resumes, and manages study chats'
     await page.goto('/workspace/chat');
     await expect(page.getByText('Connect an AI provider to send messages.')).toBeVisible();
     await page.getByRole('link', { name: 'Open AI settings' }).click();
-    await page.getByRole('button', { name: 'About LockIn Pro' }).click();
-    await expect(page.getByRole('dialog')).toContainText('Billing is not available yet');
-    await expect(page.getByRole('dialog').getByRole('textbox')).toHaveCount(0);
-    const closePro = page.getByRole('button', { name: 'Close', exact: true });
-    if (isMobile) await closePro.tap();
-    else await closePro.click();
+    await expect(page.getByRole('button', { name: 'Subscribe monthly' })).toBeDisabled();
+    await expect(page.getByText('Subscription checkout is not available yet.')).toBeVisible();
     await page.getByLabel('API key', { exact: true }).fill(key);
     await page.getByRole('button', { name: 'Validate key', exact: true }).click();
     await expect(page.getByText('The provider accepted the key.')).toBeVisible();

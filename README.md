@@ -2,7 +2,7 @@
 
 LockIn is a private English and Korean study workspace. Upload study materials, organize them into folders, and use AI Chat to study a document, compare materials in a folder, or talk through a concept without files. Keep page explanations, notes, flashcards, quizzes, mistakes, and exam plans in the same workspace.
 
-Connect an OpenAI, Claude, or Gemini API key under **Settings → AI access**. The provider bills your account directly. LockIn Pro displays a proposed $9.99 monthly plan and an informational coming-soon dialog.
+Connect an OpenAI, Claude, or Gemini API key under **Settings → AI access** for provider-billed use, or subscribe to **LockIn Pro** through Dodo Payments to use the included OpenAI model without entering a key. Pro access follows verified successful payment periods and has configurable daily usage limits. Subscription management and cancellation open Dodo's customer portal.
 
 Enter your key and choose **Load available models** to fetch your provider account's current chat models. Saved connections load their models automatically in Settings and AI Chat. You can also choose **Enter a model ID…** for aliases or fine-tuned models. Loading models does not save a draft key or generate billable inference; save the connection to validate model access. Availability and supported features depend on the provider and model.
 
@@ -52,6 +52,8 @@ For local Auth, PostgreSQL, Storage, and mock provider API integration:
 ```sh
 RUN_SUPABASE_INTEGRATION=1 uv run --directory apps/api --locked pytest -q --require-mandatory
 ```
+
+The billing tests use signed synthetic webhooks and mocked Dodo/OpenAI APIs; they do not create payments or run paid inference. See [Dodo setup](docs/deployment.md#dodo-monthly-subscriptions) before enabling checkout.
 
 For browser tests, install Chromium with `npx playwright install chromium` and use the mock API command below in a separate terminal after building the web app. The suite uses the disposable local Supabase stack.
 

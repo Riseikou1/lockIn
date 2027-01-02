@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, type FormEvent } from 'react';
-import { KeyRound, Sparkles } from 'lucide-react';
+import { KeyRound } from 'lucide-react';
 import { api, errorText, formatDate } from '@/lib/api';
 import { type Connections, type Model, type Provider } from '@/lib/chat';
 import { useLocale } from '@/lib/locale';
@@ -10,12 +10,12 @@ import { Button } from './ui/button';
 import { Input } from './ui/input';
 import { Dialog } from './dialog';
 import { ErrorState } from './states';
+import { BillingPanel } from './billing-panel';
 
 export function AISettings() {
   const { t } = useLocale();
   const info = useResource<Connections>('/ai/connections');
   const [provider, setProvider] = useState<Provider>('openai');
-  const [pro, setPro] = useState(false);
   const item = info.data?.catalog.find((entry) => entry.id === provider);
   const saved = info.data?.connections.find((entry) => entry.provider === provider);
   return <section className="settings-card ai-settings" aria-labelledby="ai-settings-title">
@@ -28,27 +28,16 @@ export function AISettings() {
         <p>{t('Connect your provider account. The provider bills you for usage. LockIn does not charge a subscription fee for this option.',
           '외부 AI 계정을 연결하세요. 사용 요금은 해당 AI 제공자가 직접 청구하며, LockIn 구독료는 없습니다.')}</p>
       </div>
-      <div className="access-option">
-        <Sparkles size={20} aria-hidden />
-        <h3>LockIn Pro <span className="status-pill">{t('Coming soon', '출시 예정')}</span></h3>
-        <p>{t('$9.99/month proposed. Managed AI access without a personal key.',
-          '예정 요금 월 $9.99. 개인 API 키 없이 AI를 이용할 수 있는 방식입니다.')}</p>
-        <Button variant="secondary" size="small" onClick={() => setPro(true)}>{t('About LockIn Pro', 'LockIn Pro 알아보기')}</Button>
-      </div>
+      <BillingPanel changed={info.refresh} />
     </div>
-    <div className="provider-tabs" role="group" aria-label={t('AI providers', 'AI 제공자')}>
+    {info.data?.access_mode !== 'pro' && <><div className="provider-tabs" role="group" aria-label={t('AI providers', 'AI 제공자')}>
       {info.data?.catalog.map((entry) => <Button key={entry.id} size="small" variant={entry.id === provider ? 'primary' : 'secondary'}
         aria-pressed={entry.id === provider} onClick={() => setProvider(entry.id)}>
         {entry.name}{info.data?.default_provider === entry.id && <span aria-label={t('Default', '기본')}> · {t('Default', '기본')}</span>}
       </Button>)}
     </div>
     {item && <ConnectionForm key={`${provider}-${saved?.validated_at ?? 'new'}`} provider={item} saved={saved}
-      isDefault={info.data?.default_provider === provider} changed={info.refresh} />}
-    {pro && <Dialog title="LockIn Pro" onClose={() => setPro(false)}>
-      <p>{t('Billing is not available yet. LockIn Pro is planned at $9.99 per month and would include managed AI access.',
-        '결제 서비스는 아직 제공되지 않습니다. LockIn Pro는 월 $9.99 요금으로 관리형 AI 이용을 제공할 예정입니다.')}</p>
-      <div className="dialog-actions"><Button onClick={() => setPro(false)}>{t('Close', '닫기')}</Button></div>
-    </Dialog>}
+      isDefault={info.data?.default_provider === provider} changed={info.refresh} />}</>}
   </section>;
 }
 
