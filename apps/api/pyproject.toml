@@ -17,6 +17,7 @@ dependencies = [
     "python-pptx==1.0.2",
     "pillow==13.0.0",
     "dodopayments[webhooks]==1.134.1",
+    "standardwebhooks>=1.4.2",
 ]
 
 [dependency-groups]

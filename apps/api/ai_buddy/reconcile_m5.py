@@ -54,7 +54,9 @@ async def run(args):
                     where status = 'deleting' and removal_root is null order by id limit %s""", (args.limit,))).fetchall()
                 for item in pending:
                     try:
-                        await library.delete_file(item["owner_id"], item["course_id"], item["id"])
+                        key = await library.delete_file(item["owner_id"], item["course_id"], item["id"])
+                        if key:
+                            await library.clean_discarded_upload(key)
                     except AppError:
                         failures += 1
                 with_trash = args.purge_legacy_trash

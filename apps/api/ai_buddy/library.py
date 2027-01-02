@@ -115,6 +115,7 @@ class Library:
                              (owner, course, request_id, upload.name, upload.extension, upload.media_type, upload.size, upload.digest))
 
     async def upload(self, owner: UUID, course: UUID, request_id: UUID, source: BinaryIO, upload: ValidatedFile) -> dict:
+        await self.storage.ensure_upload_ready()
         reservation = await self.reserve(owner, course, request_id, upload)
         async with scoped(self.pool, owner) as conn:
             await self.course(conn, course, lock=True, active=True)
@@ -149,12 +150,15 @@ class Library:
                 return None
             if row["status"] not in {"failed", "uploading"}:
                 raise AppError(409, "upload_completed", "This upload has completed. Refresh the library to view it.")
-            # Keep a durable late-write recheck even if Storage or the API restarts.
-            await conn.execute("""insert into ai_buddy_private.storage_cleanup (object_key) values (%s)
-                on conflict (object_key) do update set recheck_after = excluded.recheck_after""", (row["object_key"],))
-            await conn.execute("delete from public.materials where id = %s", (row["id"],))
-            await self.touch_course(conn, course)
+            await self.discard_material(conn, row)
             return row["object_key"]
+
+    async def discard_material(self, conn: AsyncConnection, row: dict) -> None:
+        # Keep a durable late-write recheck even if Storage or the API restarts.
+        await conn.execute("""insert into ai_buddy_private.storage_cleanup (object_key) values (%s)
+            on conflict (object_key) do update set recheck_after = excluded.recheck_after""", (row["object_key"],))
+        await conn.execute("delete from public.materials where id = %s", (row["id"],))
+        await self.touch_course(conn, row["course_id"])
 
     async def clean_discarded_upload(self, key: str) -> None:
         try:
@@ -218,9 +222,18 @@ class Library:
             raise AppError(503, "cleanup_pending", "Storage cleanup is pending. Retry permanent deletion.") from None
         await conn.execute("delete from public.materials where id = %s", (row["id"],))
 
-    async def delete_file(self, owner: UUID, course: UUID, material: UUID) -> None:
+    async def delete_file(self, owner: UUID, course: UUID, material: UUID) -> str | None:
         async with scoped(self.pool, owner) as conn:
             await self.course(conn, course, lock=True, required=False)
+            row = await one(conn, """select * from public.materials
+                where id = %s and course_id = %s for update""", (material, course))
+            if row is None:
+                return None
+            if row["status"] in {"failed", "uploading", "deleting"}:
+                # Covers old clients and already-confirmed deletions left by
+                # earlier releases, even when Storage credentials are broken.
+                await self.discard_material(conn, row)
+                return row["object_key"]
             await conn.execute("""update public.materials set status = 'deleting'
                 where id = %s and course_id = %s and status <> 'deleting'""", (material, course))
         async with scoped(self.pool, owner) as conn:

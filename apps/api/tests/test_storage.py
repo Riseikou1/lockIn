@@ -4,7 +4,7 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
-from ai_buddy.errors import StorageError
+from ai_buddy.errors import AppError, StorageError
 from ai_buddy.supabase import Supabase
 from ai_buddy.validation import ValidatedFile
 
@@ -61,3 +61,41 @@ async def test_storage_diagnostics_do_not_log_keys_or_response_bodies(test_setti
             await Supabase(test_settings, client).storage("POST", "/object/course-materials/test")
     assert "storage_request_failed" in caplog.text and "synthetic-request" in caplog.text
     assert secret not in caplog.text
+
+
+@pytest.mark.parametrize("status,body", [
+    (400, {"statusCode": "403", "code": "AccessDenied", "message": "Invalid Compact JWS"}),
+    (401, {"message": "Invalid API key"}),
+    (404, {"code": "NoSuchBucket"}),
+    (200, {"public": True}),
+])
+async def test_upload_preflight_rejects_unusable_storage(test_settings, status, body):
+    async with httpx.AsyncClient(base_url=test_settings.supabase_url, transport=httpx.MockTransport(
+        lambda _: httpx.Response(status, json=body)
+    )) as client:
+        with pytest.raises(AppError) as error:
+            await Supabase(test_settings, client).ensure_upload_ready()
+        assert error.value.code == "uploads_unavailable"
+
+
+async def test_upload_preflight_caches_only_successful_checks(test_settings, caplog):
+    calls = 0
+
+    def handle(request):
+        nonlocal calls
+        calls += 1
+        assert request.url.path == "/storage/v1/bucket/course-materials"
+        if calls == 1:
+            return httpx.Response(400, json={"statusCode": "403", "code": "AccessDenied",
+                                           "message": test_settings.supabase_storage_key.get_secret_value()})
+        return httpx.Response(200, json={"public": False})
+
+    async with httpx.AsyncClient(base_url=test_settings.supabase_url, transport=httpx.MockTransport(handle)) as client:
+        storage = Supabase(test_settings, client)
+        with pytest.raises(AppError):
+            await storage.ensure_upload_ready()
+        await storage.ensure_upload_ready()
+        await storage.ensure_upload_ready()
+    assert calls == 2
+    assert '"storage_status": 403' in caplog.text and '"storage_code": "AccessDenied"' in caplog.text
+    assert test_settings.supabase_storage_key.get_secret_value() not in caplog.text

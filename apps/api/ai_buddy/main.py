@@ -313,8 +313,10 @@ def create_app(settings: Settings | None = None, *, model_transport=None, billin
         })
 
     @app.delete(files_path + "/{material}", status_code=204)
-    async def delete_file(course: UUID, material: UUID, identity: Identity, store: Store) -> Response:
-        await store.delete_file(identity[0].id, course, material)
+    async def delete_file(course: UUID, material: UUID, identity: Identity, store: Store, background: BackgroundTasks) -> Response:
+        key = await store.delete_file(identity[0].id, course, material)
+        if key:
+            background.add_task(store.clean_discarded_upload, key)
         return Response(status_code=204)
 
     app.add_middleware(CORSMiddleware, allow_origins=settings.allowed_origins, allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],

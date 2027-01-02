@@ -224,6 +224,60 @@ def test_discard_failed_upload_removes_record_during_storage_outage_and_retries_
     assert len(api.get(f"{course}/files", headers=headers).json()) == 1
 
 
+@pytest.mark.parametrize("status", ["failed", "deleting"])
+def test_file_id_delete_removes_failed_and_legacy_pending_entries_during_storage_outage(live, monkeypatch, status):
+    api, supa, [(owner_id, headers, *_), (_, other, *_)], _, admin = live.parts
+    course = create(api, headers)
+
+    async def offline(*_):
+        raise StorageError
+
+    monkeypatch.setattr(Supabase, "exists_verified", offline)
+    assert put(api, course, headers, uuid4()).status_code == 503
+    [row] = api.get(f"{course}/files", headers=headers).json()
+    key = f"{owner_id}/{course.rsplit('/', 1)[1]}/{row['id']}"
+    if status == "deleting":
+        with psycopg.connect(Settings().database_url.get_secret_value()) as db:
+            db.execute("select set_config('ai_buddy.owner_id', %s, true)", (owner_id,))
+            db.execute("update public.materials set status='deleting' where id=%s", (row['id'],))
+    remove = Supabase.remove
+    monkeypatch.setattr(Supabase, "remove", offline)
+    path = f"{course}/files/{row['id']}"
+    assert api.delete(path).status_code == 401
+    assert api.delete(path, headers=other).status_code == 204
+    with psycopg.connect(Settings().database_url.get_secret_value()) as db:
+        db.execute("select set_config('ai_buddy.owner_id', %s, true)", (owner_id,))
+        assert db.execute("select 1 from public.materials where id=%s", (row['id'],)).fetchone()
+    assert api.delete(path, headers=headers).status_code == 204
+    assert api.delete(path, headers=headers).status_code == 204
+    assert api.get(f"{course}/files", headers=headers).json() == []
+    assert api.get('/v1/library/deletions', headers=headers).json()['files'] == []
+    assert api.get(path + '/content', headers=headers).status_code == 404
+    with psycopg.connect(Settings().database_url.get_secret_value()) as db:
+        assert db.execute("select 1 from ai_buddy_private.storage_cleanup where object_key=%s", (key,)).fetchone()
+        db.execute("update ai_buddy_private.storage_cleanup set recheck_after='1970-01-01' where object_key=%s", (key,))
+    monkeypatch.setattr(Supabase, "remove", remove)
+    api.portal.call(api.app.state.library.recheck_storage, 1)
+    assert not supa.get(f"/storage/v1/object/info/{BUCKET}/{key}", headers=admin).is_success
+
+
+def test_invalid_storage_credentials_do_not_create_failed_files(live):
+    api, _, [(_, headers, *_), _other], _, _ = live.parts
+    course = create(api, headers)
+    storage = api.app.state.supabase
+    correct_headers = storage.write_headers
+    storage.write_headers = {"apikey": "invalid", "Authorization": "Bearer invalid"}
+    try:
+        response = put(api, course, headers, uuid4())
+        assert response.status_code == 503
+        assert response.json()['error']['code'] == 'uploads_unavailable'
+        assert api.get(f"{course}/files", headers=headers).json() == []
+    finally:
+        storage.write_headers = correct_headers
+    # A failed check is not cached: fixing the credential restores uploads immediately.
+    assert put(api, course, headers, uuid4()).status_code == 200
+
+
 def test_course_cleanup_failure_preserves_retry_state(live, monkeypatch):
     api, supa, [(_, owner, *_), _other], _, admin = live.parts
     course = create(api, owner)

@@ -51,6 +51,7 @@ const korean: Record<string, string> = {
   invalid_filename: '올바른 파일 이름을 입력하세요.',
   upload_interrupted: '업로드가 중단되었습니다. 다시 시도할 수 있습니다.',
   upload_pending: '업로드를 완료하지 못했습니다. 다시 시도하거나 제거하세요.',
+  uploads_unavailable: '현재 파일을 업로드할 수 없습니다. 고객 지원에 문의해 주세요.',
   extraction_busy: '문서를 처리 중입니다. 잠시 후 다시 시도하세요.',
   extraction_in_progress: '이 파일을 처리 중입니다. 잠시 후 다시 시도하세요.',
   folder_contents_changed: '폴더 내용이 변경되었습니다. 파일 목록을 확인하고 다시 시도하세요.',

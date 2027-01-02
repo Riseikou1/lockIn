@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 from typing import AsyncIterator, BinaryIO
@@ -16,9 +17,21 @@ log = logging.getLogger("uvicorn.error")
 
 
 def log_storage_failure(response: httpx.Response, method: str) -> None:
+    detail = {}
+    try:
+        body = response.json()
+        code = body.get("code")
+        status = str(body.get("statusCode", ""))
+        if isinstance(code, str) and code in {"AccessDenied", "InvalidJWT", "InvalidRequest", "BucketNotFound", "NoSuchBucket",
+                    "NoSuchKey", "EntityTooLarge", "InvalidSignature", "ResourceAlreadyExists"}:
+            detail["storage_code"] = code
+        if status.isdecimal() and len(status) == 3:
+            detail["storage_status"] = int(status)
+    except (ValueError, AttributeError):
+        pass
     log.warning(json.dumps({"event": "storage_request_failed", "method": method,
                             "status": response.status_code,
-                            "storage_request_id": response.headers.get("sb-request-id")}))
+                            "storage_request_id": response.headers.get("sb-request-id"), **detail}))
 
 
 def object_missing(response: httpx.Response) -> bool:
@@ -45,6 +58,22 @@ class Supabase:
         self.client = client
         self.public_key = settings.supabase_public_key.get_secret_value()
         self.write_headers = storage_headers(settings.supabase_storage_key.get_secret_value())
+        self.upload_ready_until = 0
+        self.upload_ready_lock = asyncio.Lock()
+
+    async def ensure_upload_ready(self) -> None:
+        """Fail before reserving a file when the server cannot access Storage."""
+        async with self.upload_ready_lock:
+            now = asyncio.get_running_loop().time()
+            if self.upload_ready_until > now:
+                return
+            try:
+                response = await self.storage("GET", f"/bucket/{BUCKET}")
+                if response.json().get("public") is not False:
+                    raise StorageError
+            except (StorageError, ValueError, AttributeError):
+                raise AppError(503, "uploads_unavailable", "File uploads are currently unavailable. Please contact support.") from None
+            self.upload_ready_until = now + 60
 
     def user_headers(self, token: str) -> dict[str, str]:
         return {"apikey": self.public_key, "Authorization": f"Bearer {token}"}

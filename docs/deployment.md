@@ -30,7 +30,9 @@ Run the hosted steps only with owner authorization. The upgrade reuses the exist
 
 `SUPABASE_STORAGE_KEY` must be the project's server secret (`sb_secret_…`) or legacy `service_role` key. The API sends it in both the `apikey` and matching Bearer headers for Storage object operations. When diagnosing hosted upload errors, compare this Render value with the working server-only local setting; do not use the browser publishable key here. Storage failures log the HTTP status and provider request ID without key values or response bodies.
 
-Failed uploads use a separate discard endpoint: it removes the failed reservation and queues a durable Storage recheck in one transaction. Cleanup runs after the response, and the API checks due records every 30 seconds. Failed cleanup is retried automatically; no extra service or migration is required. Existing uploaded files keep their deletion confirmation and access-revocation behavior.
+Uploads check access to the private bucket before reserving a file, caching successful checks for 60 seconds. A missing bucket or rejected server credential stops the request before another failed file record is created. `Invalid Compact JWS` means Storage could not interpret the supplied credential: replace `SUPABASE_STORAGE_KEY` with the project's actual `sb_secret_…` key (or existing legacy `service_role` JWT), rather than a database password, placeholder, or publishable key. Set it separately in Render; changing local `.env` does not update Render.
+
+Failed uploads use a separate discard endpoint: it removes the failed reservation and queues a durable Storage recheck in one transaction. The file-ID deletion endpoint also supports failed/interrupted uploads and already-confirmed pending deletions left by older clients. These records disappear without waiting for Storage. Cleanup runs after the response, and the API checks due records every 30 seconds. Failed cleanup is retried automatically; no extra service or migration is required. Existing uploaded files keep their deletion confirmation and access-revocation behavior.
 
 ### Provider profiles and navigation
 
