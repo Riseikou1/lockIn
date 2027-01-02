@@ -10,14 +10,16 @@ from ai_buddy.validation import ValidatedFile
 
 
 @pytest.mark.parametrize("key", ["sb_secret_synthetic_storage_key", "eyJ.synthetic-legacy-key"])
-async def test_upload_and_remove_always_send_storage_authorization(test_settings, key):
+async def test_upload_and_remove_use_key_format_specific_headers(test_settings, key):
     stored = False
     upload = ValidatedFile("study.txt", "txt", "text/plain", 5, "a" * 64)
 
     async def handle(request):
         nonlocal stored
-        # This matches hosted Storage's required-header validation that caused the incident.
-        assert request.headers["authorization"] == f"Bearer {key}"
+        if key.startswith('sb_secret_'):
+            assert 'authorization' not in request.headers
+        else:
+            assert request.headers["authorization"] == f"Bearer {key}"
         assert request.headers["apikey"] == key
         if request.method == "POST":
             assert await request.aread() == b"study"

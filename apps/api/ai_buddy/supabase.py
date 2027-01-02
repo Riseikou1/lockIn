@@ -47,9 +47,11 @@ def object_missing(response: httpx.Response) -> bool:
 
 
 def storage_headers(key: str) -> dict[str, str]:
-    # Storage object routes require Authorization, including with sb_secret keys.
-    # The gateway resolves a matching apikey/Bearer pair to the server role.
-    return {"apikey": key, "Authorization": f"Bearer {key}"}
+    # Opaque API keys are resolved by the gateway, not parsed as JWTs by Storage.
+    headers = {"apikey": key}
+    if not key.startswith(("sb_secret_", "sb_publishable_")):
+        headers["Authorization"] = f"Bearer {key}"
+    return headers
 
 
 class Supabase:
