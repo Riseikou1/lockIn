@@ -15,8 +15,8 @@ export async function proxy(request: NextRequest) {
       },
     },
   });
-  const { data: { user }, error } = await auth.auth.getUser();
-  if (!user || user.is_anonymous) {
+  const { data, error } = await auth.auth.getClaims();
+  if (!data?.claims.sub || data.claims.role !== 'authenticated' || data.claims.is_anonymous) {
     const destination = new URL('/sign-in', siteOrigin ?? request.url);
     if (error && error.status && error.status >= 500) destination.searchParams.set('error', 'unavailable');
     const redirect = NextResponse.redirect(destination);

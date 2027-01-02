@@ -1,4 +1,5 @@
 'use client';
+import dynamic from 'next/dynamic';
 
 import { useEffect, useRef, useState } from 'react';
 import type { JSONContent } from '@tiptap/react';
@@ -11,8 +12,9 @@ import { useLocale } from '@/lib/locale';
 import { Dialog } from '../dialog';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
-import { RichEditor } from './rich-editor';
 import { Citations, LearningError } from './shared';
+
+const RichEditor = dynamic(() => import('./rich-editor').then((module) => module.RichEditor));
 
 const labels = { notes: 'Generate notes', quiz: 'Generate quiz', cards: 'Generate flashcards', topics: 'Extract topics' } as const;
 const questionTypes = Object.keys(questionLabels) as QuestionKind[];

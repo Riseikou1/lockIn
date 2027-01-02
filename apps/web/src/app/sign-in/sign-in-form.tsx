@@ -5,7 +5,7 @@ import { ArrowLeft, LockKeyhole, MessageCircle } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useState, type FormEvent } from 'react';
 import { browserAuth } from '@/lib/auth-browser';
-import { siteOrigin } from '@/lib/env';
+import { kakaoProfileImageEnabled, siteOrigin } from '@/lib/env';
 import { useLocale } from '@/lib/locale';
 import { Brand } from '@/components/brand';
 import { PublicControls } from '@/components/public-controls';
@@ -44,7 +44,8 @@ function SignInForm({ localEmail }: { localEmail: boolean }) {
     setError('');
     try {
       const { error } = await browserAuth().auth.signInWithOAuth({
-        provider, options: { redirectTo: `${siteOrigin}/auth/callback`, ...(provider === 'custom:kakao' ? { scopes: 'profile_nickname' } : {}) },
+        provider, options: { redirectTo: `${siteOrigin}/auth/callback`, ...(provider === 'custom:kakao'
+          ? { scopes: kakaoProfileImageEnabled ? 'profile_nickname profile_image' : 'profile_nickname' } : {}) },
       });
       if (error) throw error;
     } catch {

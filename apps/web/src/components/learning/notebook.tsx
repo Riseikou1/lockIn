@@ -1,5 +1,6 @@
 'use client';
 
+import dynamic from 'next/dynamic';
 import { useLocale } from '@/lib/locale';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -13,8 +14,9 @@ import { DeleteModal } from '../course-modal';
 import { EmptyState, ErrorState, Skeleton } from '../states';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
-import { RichEditor } from './rich-editor';
 import { Citations, LearningError } from './shared';
+
+const RichEditor = dynamic(() => import('./rich-editor').then((module) => module.RichEditor), { loading: () => <Skeleton /> });
 
 type Content = Pick<Note, 'title' | 'document'>;
 type Packet = Content & { revision: number; mutation_id: string };

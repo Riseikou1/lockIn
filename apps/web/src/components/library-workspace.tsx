@@ -168,7 +168,7 @@ export function StudyActivity({ kind }: { kind?: Activity['kind'] }) {
     {!!resource.data?.length && <ul className="workspace-list">
       {resource.data.map((item) => {
         const query = new URLSearchParams({ section: item.kind === 'note' ? 'notebook' : 'practice', item: item.id, kind: item.kind });
-        return <li key={item.id}><Link href={`${folderHref(item.folder_id)}?${query}`}>
+        return <li key={item.id}><Link href={`${folderHref(item.folder_id)}?${query}`} prefetch>
           <span className="file-icon"><FileText size={19} aria-hidden /></span>
           <span><strong>{item.title}</strong><small>{item.kind === 'note' ? t('Note', '노트') :
             item.kind === 'deck' ? t('Flashcard deck', '플래시카드 모음') : t('Quiz attempt', '퀴즈 기록')}</small></span>

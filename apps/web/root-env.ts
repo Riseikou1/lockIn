@@ -8,6 +8,7 @@ const publicKeys = [
   'NEXT_PUBLIC_API_URL',
   'NEXT_PUBLIC_SITE_URL',
   'NEXT_PUBLIC_LOCAL_EMAIL_AUTH',
+  'NEXT_PUBLIC_KAKAO_PROFILE_IMAGE',
 ] as const;
 
 export function readRootEnv() {

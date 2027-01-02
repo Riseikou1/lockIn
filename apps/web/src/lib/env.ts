@@ -19,6 +19,7 @@ export const authKey = process.env.NEXT_PUBLIC_SUPABASE_KEY;
 export const apiOrigin = origin(process.env.NEXT_PUBLIC_API_URL);
 export const siteOrigin = origin(process.env.NEXT_PUBLIC_SITE_URL);
 export const appConfigured = Boolean(authUrl && authKey && apiOrigin && siteOrigin);
+export const kakaoProfileImageEnabled = process.env.NEXT_PUBLIC_KAKAO_PROFILE_IMAGE === 'true';
 export const localEmailEnabled = Boolean(
   process.env.NEXT_PUBLIC_LOCAL_EMAIL_AUTH === 'true' && authUrl && siteOrigin
   && loopback(new URL(authUrl).hostname) && loopback(new URL(siteOrigin).hostname),

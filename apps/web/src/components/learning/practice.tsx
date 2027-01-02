@@ -25,9 +25,10 @@ export function Practice({ base, courseId, topics, open, onOpen, onGenerate, ini
   const { t } = useLocale();
   const [section, setSection] = useState<'quiz' | 'cards'>(initial);
   const [newDeck, setNewDeck] = useState(false);
-  const quizzes = useResource<Quiz[]>(`${base}/quizzes`);
-  const attempts = useResource<AttemptSummary[]>(`${base}/attempts`);
-  const decks = useResource<Deck[]>(`${base}/decks`);
+  const mode = open?.kind === 'deck' ? 'cards' : open?.kind === 'attempt' ? 'quiz' : section;
+  const quizzes = useResource<Quiz[]>(mode === 'quiz' ? `${base}/quizzes` : null);
+  const attempts = useResource<AttemptSummary[]>(mode === 'quiz' ? `${base}/attempts` : null);
+  const decks = useResource<Deck[]>(mode === 'cards' ? `${base}/decks` : null);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const startId = useRef<{ quiz: string; id: string } | undefined>(undefined);
@@ -47,7 +48,6 @@ export function Practice({ base, courseId, topics, open, onOpen, onGenerate, ini
     finally { setBusy(''); }
   }
 
-  const mode = open?.kind === 'deck' ? 'cards' : open?.kind === 'attempt' ? 'quiz' : section;
   function back() { setSection(mode); onOpen(); attempts.refresh(); decks.refresh(); quizzes.refresh(); }
   return <section aria-labelledby="practice-heading">
     <div className="learning-heading"><h2 id="practice-heading">{t('Practice', '연습')}</h2>

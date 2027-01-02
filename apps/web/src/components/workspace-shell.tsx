@@ -5,6 +5,7 @@ import { usePathname } from 'next/navigation';
 import { BookOpen, Folder, House, Languages, Menu, MessageCircle, Settings2 } from 'lucide-react';
 import { useLocale } from '@/lib/locale';
 import { Brand } from './brand';
+import { AccountMenu } from './account-profile';
 
 const links = [
   { href: '/workspace', name: 'Home', ko: '홈', icon: House },
@@ -14,17 +15,16 @@ const links = [
   { href: '/workspace/settings', name: 'Settings', ko: '설정', icon: Settings2 },
 ];
 
-export function WorkspaceShell({ email, children }: Readonly<{ email: string | null; children: React.ReactNode }>) {
+export function WorkspaceShell({ children }: Readonly<{ children: React.ReactNode }>) {
   const pathname = usePathname();
   const { language, select, t } = useLocale();
   const activePath = /^\/workspace\/(notes|practice|flashcards|mistakes|progress)(\/|$)/.test(pathname) ? '/workspace/study' : pathname;
   const current = links.findLast(({ href }) => activePath === href || activePath.startsWith(`${href}/`)) ?? links[0];
-  const initial = email?.trim()[0]?.toUpperCase() ?? 'A';
   return <div className="workspace-shell">
     <aside className="workspace-sidebar">
       <div className="sidebar-brand"><Brand href="/workspace" /></div>
       <nav aria-label={t('Workspace', '학습 공간')} className="workspace-nav">
-        {links.map(({ href, name, ko, icon: Icon }) => <Link key={href} href={href} aria-current={current.href === href ? 'page' : undefined}>
+        {links.map(({ href, name, ko, icon: Icon }) => <Link key={href} href={href} prefetch aria-current={current.href === href ? 'page' : undefined}>
           <Icon size={18} strokeWidth={1.75} aria-hidden /><span>{t(name, ko)}</span>
         </Link>)}
       </nav>
@@ -40,13 +40,11 @@ export function WorkspaceShell({ email, children }: Readonly<{ email: string | n
               <option value="en">English</option><option value="ko">한국어</option>
             </select>
           </label>
-          <Link className="account-link" href="/workspace/settings" aria-label={t('Account settings', '계정 설정')}>
-            <span className="avatar" aria-hidden>{initial}</span><span>{email ?? t('My account', '내 계정')}</span>
-          </Link>
+          <AccountMenu />
           <details className="mobile-workspace-menu" key={pathname}>
             <summary aria-label={t('Workspace menu', '학습 공간 메뉴')}><Menu size={20} aria-hidden /></summary>
             <nav aria-label={t('Workspace', '학습 공간')}>
-              {links.map(({ href, name, ko, icon: Icon }) => <Link key={href} href={href} aria-current={current.href === href ? 'page' : undefined}>
+              {links.map(({ href, name, ko, icon: Icon }) => <Link key={href} href={href} prefetch aria-current={current.href === href ? 'page' : undefined}>
                 <Icon size={17} aria-hidden /> {t(name, ko)}
               </Link>)}
             </nav>

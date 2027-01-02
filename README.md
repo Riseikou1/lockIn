@@ -40,6 +40,7 @@ Deleting a file immediately closes access and permanently removes its original a
 ```sh
 uv run --directory apps/api --locked pytest -q -m 'not integration'
 npm run lint
+npm run test:unit -w @ai-buddy/web
 npm run typecheck
 npm run build
 ```

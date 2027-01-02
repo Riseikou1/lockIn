@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import dynamic from 'next/dynamic';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowLeft, CloudUpload, Download, FileText, FolderInput, FolderOpen, FolderPlus, Pencil, RotateCcw, Trash2, X } from 'lucide-react';
@@ -11,20 +12,30 @@ import { Dialog } from './dialog';
 import { EmptyState, ErrorState, Skeleton } from './states';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
-import { ChatWorkspace } from './chat-workspace';
 import { LegacyTutorHistory } from './legacy-tutor-history';
 import { FolderDeleteDialog } from './folder-deletion';
 import { isProcessing, issueText, phaseLabel, type Processing } from '@/lib/knowledge';
 import type { AttemptSummary, GenerateFrom, Topic } from '@/lib/learning';
 import { GenerateDialog, LearningJobs } from './learning/generate';
-import { Notebook } from './learning/notebook';
-import { Practice, type PracticeItem } from './learning/practice';
-import { Progress } from './learning/progress';
-import { Mistakes } from './learning/mistakes';
+import type { PracticeItem } from './learning/practice';
 import { documentHref, FolderDialog, folderHref, FolderList, MoveMaterialDialog } from './library-workspace';
 import { limitation } from '@/lib/explanations';
-import { DocumentDesk } from './document-desk';
 import { useLocale } from '@/lib/locale';
+
+const Notebook = dynamic(() => import('./learning/notebook').then((module) => module.Notebook), { loading: () => <Skeleton /> });
+const Practice = dynamic(() => import('./learning/practice').then((module) => module.Practice), { loading: () => <Skeleton /> });
+const Progress = dynamic(() => import('./learning/progress').then((module) => module.Progress), { loading: () => <Skeleton /> });
+const Mistakes = dynamic(() => import('./learning/mistakes').then((module) => module.Mistakes), { loading: () => <Skeleton /> });
+const DocumentDesk = dynamic(() => import('./document-desk').then((module) => module.DocumentDesk), { loading: () => <Skeleton /> });
+const ChatWorkspace = dynamic(() => import('./chat-workspace').then((module) => module.ChatWorkspace), { loading: () => <Skeleton /> });
+
+function warmSection(section: string) {
+  if (section === 'notebook') { void import('./learning/notebook'); void import('./learning/rich-editor'); }
+  if (section === 'practice') void import('./learning/practice');
+  if (section === 'progress') void import('./learning/progress');
+  if (section === 'mistakes') void import('./learning/mistakes');
+  if (section === 'tutor') void import('./chat-workspace');
+}
 
 type Transfer = { id: string; file: File; progress: number; status: 'queued' | 'sending' | 'failed'; error?: string };
 type Modal = 'course-edit' | 'course-delete' | 'subfolder' | { kind: 'file-edit' | 'file-delete' | 'move-file'; file: Material };
@@ -54,8 +65,8 @@ export function CourseDetail({ courseId }: { courseId: string }) {
     ? { kind: resourceKind, id: resourceId } : undefined;
   const path = `/courses/${courseId}`;
   const learning = `${path}/learning`;
-  const topics = useResource<Topic[]>(`${learning}/topics`);
   const [generation, setGeneration] = useState<GenerateFrom>();
+  const topics = useResource<Topic[]>(section !== 'materials' || generation ? `${learning}/topics` : null);
   const [jobFocus, setJobFocus] = useState(0);
   const [progressVersion, setProgressVersion] = useState(0);
   const [notebookVersion, setNotebookVersion] = useState(0);
@@ -64,10 +75,11 @@ export function CourseDetail({ courseId }: { courseId: string }) {
   const quizRequest = useRef<{ quiz: string; id: string } | undefined>(undefined);
   const course = useResource<Course>(path);
   const files = useResource<Material[]>(`${path}/files`);
-  const placed = useResource<Material[]>(`/library/files?folder=${documentId && libraryParent ? libraryParent : courseId}&offset=${folderOffset}`);
+  const placed = useResource<Material[]>(section === 'materials'
+    ? `/library/files?folder=${documentId && libraryParent ? libraryParent : courseId}&offset=${folderOffset}` : null);
   const folders = useResource<Course[]>('/folders');
   const document = files.data?.find((file) => file.id === documentId && file.status === 'uploaded');
-  const limits = useResource<Limits>('/limits');
+  const limits = useResource<Limits>(section === 'materials' ? '/limits' : null);
   const [documentPanel, setDocumentPanel] = useState<'document' | 'chat'>('document');
   const [chatVisible, setChatVisible] = useState(true);
   const [processing, setProcessing] = useState<string>();
@@ -210,6 +222,7 @@ export function CourseDetail({ courseId }: { courseId: string }) {
       {active && <>
         <nav className="course-sections" aria-label={t('Course workspace', '폴더 학습 공간')}>
           {(Object.entries(courseSections) as [CourseSection, string][]).map(([key, label]) => <button type="button" key={key}
+            onPointerEnter={() => warmSection(key)} onFocus={() => warmSection(key)}
             aria-current={section === key ? 'page' : undefined} onClick={() => move(key, undefined, undefined, key === 'materials' || key === 'tutor')}>
             {key === 'materials' && documentId ? t('Document', '문서') : t(label, { materials: '자료', tutor: 'AI 채팅', notebook: '노트', practice: '연습', mistakes: '오답', progress: '학습 진도' }[key])}
           </button>)}

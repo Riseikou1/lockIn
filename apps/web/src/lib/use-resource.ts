@@ -2,8 +2,11 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError, errorText } from './api';
+import { cacheableResource } from './resource-cache';
+import { useResourceCache } from '@/components/resource-cache';
 
 export function useResource<T>(path: string | null) {
+  const cache = useResourceCache();
   const [revision, setRevision] = useState(0);
   const [state, setState] = useState<{ path: string | null; revision: number; data?: T; error?: string; status?: number; requestId?: string }>({ path, revision: -1 });
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
@@ -11,7 +14,9 @@ export function useResource<T>(path: string | null) {
   useEffect(() => {
     if (!path) return;
     const controller = new AbortController();
-    api<T>(path, { signal: controller.signal }).then((data) => {
+    const request = cache && cacheableResource(path)
+      ? cache.get<T>(path, revision > 0) : api<T>(path, { signal: controller.signal });
+    request.then((data) => {
       if (!controller.signal.aborted) setState({ path, revision, data });
     }).catch((error: unknown) => {
       if (!controller.signal.aborted) setState((previous) => ({ path, revision,
@@ -21,8 +26,9 @@ export function useResource<T>(path: string | null) {
       }));
     });
     return () => controller.abort();
-  }, [path, revision]);
+  }, [path, revision, cache]);
 
   const current = state.path === path ? state : undefined;
-  return { ...current, loading: !!path && current?.revision !== revision, refresh };
+  const data = current?.data ?? (path && cache && cacheableResource(path) ? cache.peek<T>(path) : undefined);
+  return { ...current, data, loading: !!path && current?.revision !== revision, refresh };
 }

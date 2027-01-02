@@ -4,17 +4,17 @@ import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { AISettings } from './ai-settings';
 import { LogOut } from 'lucide-react';
-import { type Profile } from '@/lib/api';
 import { browserAuth } from '@/lib/auth-browser';
-import { useResource } from '@/lib/use-resource';
+import { providerName } from '@/lib/account-profile';
+import { ProfileAvatar, useAccount } from './account-profile';
 import { useLocale } from '@/lib/locale';
-import { ErrorState, Skeleton } from './states';
+import { ErrorState } from './states';
 import { ThemePicker } from './theme';
 import { Button } from './ui/button';
 
 export function SettingsPanel() {
   const { t, output, selectOutput } = useLocale();
-  const profile = useResource<Profile>('/me');
+  const profile = useAccount();
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -36,12 +36,12 @@ export function SettingsPanel() {
     <AISettings />
     <section className="settings-card" aria-labelledby="account-heading">
       <h2 id="account-heading">{t('Account', '계정')}</h2>
-      {profile.error && <ErrorState message={profile.error} status={profile.status} onRetry={profile.refresh} />}
-      {!profile.data && profile.loading && <Skeleton lines={2} />}
-      {profile.data && <dl className="account-details">
-        <div><dt>{t('Email', '이메일')}</dt><dd>{profile.data.email || t('No email shared', '공유된 이메일 없음')}</dd></div>
-        <div><dt>{t('Sign-in method', '로그인 방식')}</dt><dd className="capitalize">{profile.data.provider || t('Unavailable', '없음')}</dd></div>
-      </dl>}
+      {profile && <><div className="account-summary"><ProfileAvatar profile={profile} large />
+        <div><strong>{profile.name ?? t('My account', '내 계정')}</strong><small>{providerName(profile.provider)}</small></div></div>
+      <dl className="account-details">
+        <div><dt>{t('Email', '이메일')}</dt><dd>{profile.email || t('No email shared', '공유된 이메일 없음')}</dd></div>
+        <div><dt>{t('Sign-in method', '로그인 방식')}</dt><dd>{providerName(profile.provider)}</dd></div>
+      </dl></>}
       {error && <ErrorState message={error} />}
       <Button variant="secondary" disabled={busy} onClick={() => void signOut()}><LogOut aria-hidden size={17} /> {busy ? t('Signing out…', '로그아웃 중…') : t('Sign out', '로그아웃')}</Button>
     </section>

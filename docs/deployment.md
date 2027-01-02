@@ -28,6 +28,14 @@ Run the hosted steps only with owner authorization. The upgrade reuses the exist
 
 `ALLOWED_ORIGINS` is a JSON array such as `["https://study.example.com"]`. Only the Supabase publishable key belongs in the browser environment. Keep the API role URL, Storage secret, and BYOK encryption key exclusively on the server.
 
+### Provider profiles and navigation
+
+The account menu and Settings show the signed-in provider's name and shared profile photo. Linked accounts use their most recently signed-in identity. Accounts without a photo or shared email fall back to initials and the provider name. Profile metadata is presentation data and is never used for authorization.
+
+For Kakao photos, enable **Profile image** (`profile_image`) in the Kakao application's consent items and allow that scope in the existing Supabase custom OIDC provider. Then set `NEXT_PUBLIC_KAKAO_PROFILE_IMAGE=true` in Vercel, rebuild the frontend, and sign in with Kakao again to grant consent. Keep this flag off until the scope is configured so existing Kakao sign-in keeps working. The frontend recognizes both standard OIDC `picture` and Kakao profile fields.
+
+Protected frontend routes use Supabase `getClaims()` for verified sessions. Your hosted project's asymmetric signing key permits cached verification instead of a remote user lookup on each navigation. The API still validates access independently. Navigation lists have a bounded, account-scoped 30-second browser memory cache, cleared after mutations and on sign-out; editable note bodies, quiz answers, AI credentials, and processing state are not cached. These changes do not remove Render cold starts or the latency between the user, API, and database.
+
 Remove obsolete environment variables at the authorized cutover:
 
 - `WORKER_DATABASE_URL`, `WORKER_STORAGE_KEY`

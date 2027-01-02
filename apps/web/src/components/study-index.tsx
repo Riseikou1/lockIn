@@ -22,7 +22,7 @@ export function StudyIndex({ section }: { section: keyof typeof sections | 'stud
   if (section === 'study') return <>
     <div className="page-title"><h1>{t('Study tools', '학습 도구')}</h1></div>
     <ul className="workspace-list">{Object.entries(sections).map(([href, [en, ko]]) => <li key={href}>
-      <Link href={`/workspace/${href}`}><span className="file-icon"><BookOpen size={18} aria-hidden /></span>
+      <Link href={`/workspace/${href}`} prefetch><span className="file-icon"><BookOpen size={18} aria-hidden /></span>
         <strong>{t(en, ko)}</strong><ChevronRight size={17} aria-hidden /></Link>
     </li>)}</ul>
   </>;
@@ -43,7 +43,7 @@ function StudyResources({ section }: { section: keyof typeof sections }) {
     {!folders.data && folders.loading && <Skeleton />}
     {folders.data?.length === 0 && <Link className="text-link" href="/workspace/courses">{t('Create a folder in My Library', '내 자료실에서 폴더 만들기')}</Link>}
     {!!folders.data?.length && <ul className="workspace-list">{folders.data.map((folder) => <li key={folder.id}>
-      <Link href={`${folderHref(folder.id)}?section=${target}`}><span className="file-icon"><Folder size={18} aria-hidden /></span>
+      <Link href={`${folderHref(folder.id)}?section=${target}`} prefetch><span className="file-icon"><Folder size={18} aria-hidden /></span>
         <strong>{folder.title}</strong><ChevronRight size={17} aria-hidden /></Link>
     </li>)}</ul>}
   </>;

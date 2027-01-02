@@ -7,6 +7,7 @@
     "start": "next start --hostname 127.0.0.1",
     "lint": "eslint .",
     "typecheck": "next typegen && tsc --noEmit",
+    "test:unit": "node --experimental-transform-types --test tests/unit/*.test.mjs",
     "build": "next build --webpack",
     "test:browser": "playwright test"
   },

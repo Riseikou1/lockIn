@@ -3,6 +3,7 @@
 import { serviceError } from './api-errors';
 import { browserAuth } from './auth-browser';
 import { apiOrigin } from './env';
+import { RESOURCE_CHANGED } from './resource-cache';
 
 import type { Processing } from "./knowledge";
 
@@ -65,6 +66,7 @@ export async function api<T>(path: string, options: { method?: string; body?: ob
     method: options.method ?? 'GET', headers, signal: options.signal,
     body: options.body ? JSON.stringify(options.body) : undefined, cache: 'no-store',
   });
+  if (response.ok && options.method && options.method !== 'GET') window.dispatchEvent(new Event(RESOURCE_CHANGED));
   if (response.status === 204) return undefined as T;
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok) throw apiError(response.status, body);
@@ -83,7 +85,10 @@ export async function uploadFile(courseId: string, id: string, file: File, progr
     request.timeout = 180_000;
     request.upload.onprogress = (event) => { if (event.lengthComputable) progress(Math.round(100 * event.loaded / event.total)); };
     request.onload = () => {
-      if (request.status >= 200 && request.status < 300) resolve(request.response as Material);
+      if (request.status >= 200 && request.status < 300) {
+        window.dispatchEvent(new Event(RESOURCE_CHANGED));
+        resolve(request.response as Material);
+      }
       else reject(apiError(request.status, request.response));
     };
     request.onerror = request.ontimeout = () => reject(new ApiError(503, 'upload_interrupted', 'The upload was interrupted. You can retry it.'));
