@@ -548,6 +548,7 @@ button:disabled { cursor: wait; opacity: .6; }
 .provider-tabs, .connection-actions { display: flex; flex-wrap: wrap; gap: 7px; }
 .connection-form { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
 .connection-form label { display: grid; gap: 5px; }
+.connection-form .model-help { grid-column: 1 / -1; }
 .connection-actions { grid-column: 1 / -1; }
 .connection-status { margin-top: 12px; font-size: 13px; color: var(--muted-foreground); }
 .pending-deletions { border: 1px solid var(--border); border-radius: 10px; background: var(--surface); margin-top: 18px; padding: 15px; }

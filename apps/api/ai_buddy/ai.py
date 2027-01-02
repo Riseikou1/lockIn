@@ -2,9 +2,11 @@
 import asyncio
 import base64
 import json
+import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Literal
+from urllib.parse import quote
 
 import httpx
 
@@ -18,12 +20,12 @@ class Model:
     id: str
     name: str
     vision: bool
-    reasoning: str = "none"
+    reasoning: str | None = None
 
 
 MODELS: dict[Provider, tuple[Model, ...]] = {
     "openai": (
-        Model("gpt-6.1-terra", "GPT-6.1 Terra", True),
+        Model("gpt-6.1-terra", "GPT-6.1 Terra", True, "none"),
         Model("gpt-6.3-astra", "GPT-6.3 Astra", True, "low"),
     ),
     "anthropic": (
@@ -53,7 +55,11 @@ def model_for(provider: Provider, name: str) -> Model:
     for model in MODELS[provider]:
         if name == model.id:
             return model
-    raise AppError(422, "unsupported_model", "Choose a model supported by LockIn for this provider.")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,99}", name):
+        raise AppError(422, "unsupported_model", "Enter a valid model ID for this provider.")
+    # The provider verifies availability; new releases and fine-tunes need no app release.
+    vision = not (provider == "openai" and (name.startswith("gpt-3.5") or name in {"gpt-4", "gpt-4-0314", "gpt-4-0613"}))
+    return Model(name, name, vision)
 
 
 @dataclass(frozen=True)
@@ -136,12 +142,72 @@ class Adapter:
             return {"x-api-key": self._key, "anthropic-version": "2023-06-01"}
         return {"x-goog-api-key": self._key}
 
+    async def models(self) -> list[Model]:
+        """Fetch the account's catalog, following provider pagination without inference."""
+        found: dict[str, Model] = {}
+        params = {}
+        seen = set()
+        try:
+            async with asyncio.timeout(15):
+                for _ in range(100):
+                    response = await self.client.get(f"{ORIGINS[self.provider]}/models",
+                                                     headers=self.headers(), params=params)
+                    if not response.is_success:
+                        raise await http_failure(response)
+                    body = response.json()
+                    entries = body.get("models" if self.provider == "gemini" else "data")
+                    if not isinstance(entries, list):
+                        raise invalid_output()
+                    for item in entries:
+                        if self.provider == "gemini":
+                            if "generateContent" not in item.get("supportedGenerationMethods", []):
+                                continue
+                            name = item.get("name", "").removeprefix("models/")
+                        else:
+                            name = item.get("id", "")
+                        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,99}", name):
+                            continue
+                        if item.get("lifecycle") == "retired":
+                            continue
+                        # These endpoints expose non-chat models too. Keep text generators.
+                        if self.provider == "openai" and (
+                            not name.startswith(("gpt-", "chatgpt-", "o1", "o3", "o4", "ft:"))
+                            or any(kind in name for kind in ("audio", "realtime", "transcribe", "tts", "image", "instruct"))
+                        ):
+                            continue
+                        if self.provider == "gemini" and any(kind in name for kind in ("image", "tts", "audio", "robotics")):
+                            continue
+                        model = model_for(self.provider, name)
+                        vision = ((item.get("capabilities") or {}).get("image_input") or {}).get("supported", model.vision)
+                        found[name] = Model(name, item.get("display_name") or item.get("displayName") or name, vision,
+                                            model.reasoning)
+                    if self.provider == "gemini":
+                        cursor = body.get("nextPageToken")
+                        params = {"pageToken": cursor}
+                    else:
+                        cursor = body.get("last_id") if body.get("has_more") else None
+                        params = {"after_id" if self.provider == "anthropic" else "after": cursor}
+                        if body.get("has_more") and not cursor:
+                            raise invalid_output()
+                    if not cursor:
+                        return sorted(found.values(), key=lambda model: (model.name.casefold(), model.id))
+                    if cursor in seen:
+                        raise invalid_output()
+                    seen.add(cursor)
+                raise invalid_output()
+        except (TimeoutError, httpx.TimeoutException):
+            raise AppError(504, "provider_timeout", "The AI provider took too long to respond.") from None
+        except httpx.HTTPError:
+            raise provider_error(503) from None
+        except (ValueError, TypeError, AttributeError):
+            raise invalid_output() from None
+
     async def validate(self) -> None:
         # Model lookup verifies access without study data or generated tokens.
         try:
             async with asyncio.timeout(10):
                 response = await self.client.get(
-                    f"{ORIGINS[self.provider]}/models/{self.model.id}", headers=self.headers()
+                    f"{ORIGINS[self.provider]}/models/{quote(self.model.id, safe='')}", headers=self.headers()
                 )
                 if not response.is_success:
                     raise await http_failure(response)
@@ -153,6 +219,17 @@ class Adapter:
     def payload(self, system: str, messages: list[Message], maximum: int, json_output: bool) -> tuple[str, dict]:
         system = SAFE + system
         if self.provider == "openai":
+            # Older chat models predate Responses and remain available to some accounts.
+            if self.model.id.startswith(("gpt-3.5-", "gpt-4-", "ft:gpt-3.5-", "ft:gpt-4-")) or self.model.id == "gpt-4":
+                inputs = [{"role": "system", "content": system}]
+                for message in messages:
+                    content = [{"type": "text", "text": message.text}, *[
+                        {"type": "image_url", "image_url": {"url": f"data:{img.media_type};base64,{encode(img.data)}"}}
+                        for img in message.images
+                    ]]
+                    inputs.append({"role": message.role, "content": content if message.images else message.text})
+                return "/chat/completions", {"model": self.model.id, "messages": inputs, "max_tokens": maximum,
+                                              "stream": True, "stream_options": {"include_usage": True}}
             inputs = []
             for message in messages:
                 if message.role == "assistant":
@@ -163,7 +240,9 @@ class Adapter:
                                for img in message.images)
                 inputs.append({"role": "user", "content": content})
             body = {"model": self.model.id, "input": inputs, "instructions": system, "stream": True,
-                    "store": False, "reasoning": {"effort": self.model.reasoning}, "max_output_tokens": maximum}
+                    "store": False, "max_output_tokens": maximum}
+            if self.model.reasoning is not None:
+                body["reasoning"] = {"effort": self.model.reasoning}
             if json_output:
                 body["text"] = {"format": {"type": "json_object"}}
             return "/responses", body
@@ -188,6 +267,14 @@ class Adapter:
     def event(self, data: dict) -> Delta:
         event = data.get("type")
         if self.provider == "openai":
+            if "choices" in data:
+                choice = (data["choices"] or [{}])[0]
+                reason = choice.get("finish_reason")
+                if reason and reason not in {"stop", "length"}:
+                    raise invalid_output()
+                return Delta(text=choice.get("delta", {}).get("content") or "",
+                             usage=usage(data.get("usage") or {}, "prompt_tokens", "completion_tokens"),
+                             finished=bool(reason))
             if event == "response.output_text.delta":
                 return Delta(text=data["delta"])
             if event in ("response.completed", "response.incomplete"):

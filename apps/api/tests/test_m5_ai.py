@@ -6,7 +6,7 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
-from ai_buddy.ai import Adapter, Image, Message, MODELS, Model
+from ai_buddy.ai import Adapter, Image, Message, MODELS, Model, model_for
 from ai_buddy.credentials import Keyring
 from ai_buddy.errors import AppError
 
@@ -127,3 +127,77 @@ async def test_gemini_bad_request_key_error_and_provider_timeout_are_normalized(
         with pytest.raises(AppError) as timed_out:
             await adapter.complete("Study.", [Message("user", "Hello")], 64)
         assert timed_out.value.code == "provider_timeout"
+
+
+@pytest.mark.parametrize("provider", list(MODELS))
+async def test_account_model_catalog_pagination_and_filtering(provider):
+    calls = []
+
+    def respond(request):
+        assert TEST_KEY not in str(request.url)
+        assert request.method == "GET" and request.url.path.endswith("/models")
+        calls.append(request)
+        second = len(calls) == 2
+        if provider == "gemini":
+            if second:
+                assert request.url.params["pageToken"] == "next"
+            return httpx.Response(200, json={
+                "models": [{"name": "models/gemini-new-pro" if second else "models/gemini-new-flash",
+                            "displayName": "New model", "supportedGenerationMethods": ["generateContent"]},
+                           {"name": "models/embedding", "supportedGenerationMethods": ["embedContent"]},
+                           {"name": "models/gemini-image", "supportedGenerationMethods": ["generateContent"]}],
+                **({} if second else {"nextPageToken": "next"}),
+            })
+        prefix = "gpt" if provider == "openai" else "claude"
+        if second:
+            assert request.url.params["after" if provider == "openai" else "after_id"] == "cursor"
+        return httpx.Response(200, json={
+            "data": [{"id": f"{prefix}-new-{'pro' if second else 'mini'}", "capabilities": None},
+                     {"id": f"{prefix}-retired", "lifecycle": "retired"},
+                     {"id": "../untrusted"},
+                     *([{"id": "text-embedding-3-small"}, {"id": "gpt-realtime"}] if provider == "openai" else [])],
+            "has_more": not second, "last_id": "cursor",
+        })
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        models = await Adapter(client, provider, MODELS[provider][0], TEST_KEY).models()
+    assert len(calls) == 2
+    assert len(models) == 2
+    assert all("new" in model.id for model in models)
+
+
+@pytest.mark.parametrize("provider", list(MODELS))
+async def test_discovery_normalizes_errors_and_rejects_pagination_loops(provider):
+    for status, expected in [(401, "provider_key_rejected"), (429, "provider_rate_limit"), (503, "provider_unavailable")]:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(
+            lambda request: httpx.Response(status, json={"error": {"message": TEST_KEY}})
+        )) as client:
+            with pytest.raises(AppError) as error:
+                await Adapter(client, provider, MODELS[provider][0], TEST_KEY).models()
+            assert error.value.code == expected and TEST_KEY not in error.value.message
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, json={
+        "data": [], "models": [], "has_more": True, "last_id": "loop", "nextPageToken": "loop",
+    }))) as client:
+        with pytest.raises(AppError) as error:
+            await Adapter(client, provider, MODELS[provider][0], TEST_KEY).models()
+        assert error.value.code == "provider_invalid_output"
+
+
+@pytest.mark.parametrize(("provider", "name"), [
+    ("openai", "ft:gpt-new:my-org:my-model:abc123"),
+    ("anthropic", "claude-new-opus"), ("gemini", "gemini-new-pro-preview"),
+])
+async def test_new_model_ids_can_validate_and_generate(provider, name):
+    async with httpx.AsyncClient(transport=httpx.MockTransport(MockProviders().handle)) as client:
+        adapter = Adapter(client, provider, model_for(provider, name), TEST_KEY)
+        await adapter.validate()
+        answer, _ = await adapter.complete("Study.", [Message("user", "Hello")], 128)
+        assert "mock study answer" in answer
+        if provider == "openai":
+            assert "reasoning" not in adapter.payload("Study.", [Message("user", "Hello")], 128, False)[1]
+
+
+@pytest.mark.parametrize("name", ["../models", "bad?key=value", "", "a" * 101, "a/b", "bad\nmodel"])
+def test_custom_model_ids_cannot_change_provider_urls(name):
+    with pytest.raises(AppError):
+        model_for("openai", name)

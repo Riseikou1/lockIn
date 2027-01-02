@@ -3,7 +3,7 @@
 import { useState, type FormEvent } from 'react';
 import { KeyRound, Sparkles } from 'lucide-react';
 import { api, errorText, formatDate } from '@/lib/api';
-import { type Connections, type Provider } from '@/lib/chat';
+import { type Connections, type Model, type Provider } from '@/lib/chat';
 import { useLocale } from '@/lib/locale';
 import { useResource } from '@/lib/use-resource';
 import { Button } from './ui/button';
@@ -61,6 +61,14 @@ function ConnectionForm({ provider, saved, isDefault, changed }: {
   const [error, setError] = useState('');
   const [remove, setRemove] = useState(false);
   const path = `/ai/connections/${provider.id}`;
+  const available = useResource<{ models: Model[] }>(saved ? `${path}/models` : null);
+  const [loaded, setLoaded] = useState<Model[] | null>(null);
+  const [key, setKey] = useState('');
+  const [selected, setSelected] = useState(saved?.model ?? provider.models[0]?.id ?? '');
+  const [custom, setCustom] = useState(false);
+  const models = loaded ?? available.data?.models ?? provider.models;
+  const choices = selected && !models.some((model) => model.id === selected)
+    ? [{ id: selected, name: selected, vision: false }, ...models] : models;
 
   async function act(run: () => Promise<void>) {
     setBusy(true); setNotice(''); setError('');
@@ -70,7 +78,7 @@ function ConnectionForm({ provider, saved, isDefault, changed }: {
     event.preventDefault();
     const form = event.currentTarget;
     const fields = new FormData(form);
-    const model = String(fields.get('model'));
+    const model = String(fields.get('model')).trim();
     const key = String(fields.get('key')).trim();
     const validate = (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'validate';
     void act(async () => {
@@ -81,6 +89,7 @@ function ConnectionForm({ provider, saved, isDefault, changed }: {
       } else {
         await api(key ? path : `${path}/model`, { method: 'PUT', body: key ? { model, key } : { model } });
         form.reset();
+        setKey('');
         setNotice(t('Connection saved.', '연결을 저장했습니다.'));
         changed();
       }
@@ -91,24 +100,45 @@ function ConnectionForm({ provider, saved, isDefault, changed }: {
     {saved && <p className="connection-status">{saved.status === 'connected' ? t('Connected', '연결됨') : t('Key rejected', '키 거부됨')}
       {' · '}{saved.masked}{' · '}{t('Validated', '확인한 날짜')} {formatDate(saved.validated_at)}</p>}
     <form className="connection-form" onSubmit={submit} autoComplete="off">
-      <label>{t('Model', '모델')}<select name="model" className="field" defaultValue={saved?.model}>
-        {provider.models.map((model) => <option value={model.id} key={model.id}>{model.name}</option>)}
+      <label>{t('Model', '모델')}<select name={custom ? undefined : 'model'} className="field"
+        value={custom ? '__custom__' : selected} disabled={busy} onChange={(event) => {
+          setCustom(event.target.value === '__custom__');
+          if (event.target.value !== '__custom__') setSelected(event.target.value);
+        }}>
+        {choices.map((model) => <option value={model.id} key={model.id}>{model.name}</option>)}
+        <option value="__custom__">{t('Enter a model ID…', '모델 ID 직접 입력…')}</option>
       </select></label>
       <label>{saved ? t('Replacement API key', '새 API 키') : t('API key', 'API 키')}
         <Input type="password" name="key" autoComplete="new-password" maxLength={1024} spellCheck={false}
+          value={key} onChange={(event) => { setKey(event.target.value); setLoaded(null); }}
           placeholder={saved ? saved.masked : undefined} /></label>
+      {custom && <label>{t('Model ID', '모델 ID')}<Input name="model" required maxLength={100}
+        value={selected} onChange={(event) => setSelected(event.target.value)} spellCheck={false} /></label>}
+      <p className="model-help">{t('Load the models available to your API key, or enter a model ID. Availability and supported features depend on your provider account.',
+        'API 키로 이용 가능한 모델을 불러오거나 모델 ID를 입력하세요. 이용 가능 여부와 지원 기능은 제공자 계정에 따라 다릅니다.')}</p>
       <div className="connection-actions">
-        <Button type="submit" disabled={busy}>{t('Validate and save', '확인 후 저장')}</Button>
-        <Button type="submit" variant="secondary" value="validate" disabled={busy}>{t('Validate key', '키 확인')}</Button>
-        {saved && !isDefault && <Button type="button" variant="secondary" disabled={busy} onClick={() => void act(async () => {
+        <Button type="button" variant="secondary" disabled={busy || available.loading || (!key.trim() && !saved)}
+          onClick={() => void act(async () => {
+            const result = await api<{ models: Model[] }>(`${path}/models`, {
+              method: 'POST', body: key.trim() ? { key: key.trim() } : {},
+            });
+            setLoaded(result.models);
+            setNotice(result.models.length
+              ? t(`Loaded ${result.models.length} models.`, `${result.models.length}개 모델을 불러왔습니다.`)
+              : t('No compatible chat models were returned. You can enter a model ID.', '이용 가능한 채팅 모델이 없습니다. 모델 ID를 직접 입력할 수 있습니다.'));
+          })}>{available.loading ? t('Loading models…', '모델 불러오는 중…') : t('Load available models', '이용 가능한 모델 불러오기')}</Button>
+        <Button type="submit" disabled={busy || available.loading}>{t('Validate and save', '확인 후 저장')}</Button>
+        <Button type="submit" variant="secondary" value="validate" disabled={busy || available.loading}>{t('Validate key', '키 확인')}</Button>
+        {saved && !isDefault && <Button type="button" variant="secondary" disabled={busy || available.loading} onClick={() => void act(async () => {
           await api('/ai/default', { method: 'PUT', body: { provider: provider.id } }); changed();
         })}>{t('Make default', '기본으로 설정')}</Button>}
-        {saved && <Button type="button" variant="ghost" className="danger-text" disabled={busy}
+        {saved && <Button type="button" variant="ghost" className="danger-text" disabled={busy || available.loading}
           onClick={() => setRemove(true)}>{t('Remove key', '키 제거')}</Button>}
       </div>
     </form>
     {notice && <p role="status">{notice}</p>}
     {error && <ErrorState message={error} />}
+    {available.error && !loaded && <ErrorState message={available.error} onRetry={available.refresh} />}
     {remove && <Dialog title={t('Remove this API key?', '이 API 키를 제거할까요?')} onClose={() => setRemove(false)}>
       <p>{t('Existing conversations will remain available. Connect this provider again to send new messages with it.',
         '기존 대화는 계속 볼 수 있습니다. 이 제공자로 새 메시지를 보내려면 키를 다시 연결하세요.')}</p>

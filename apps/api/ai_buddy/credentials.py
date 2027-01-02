@@ -23,7 +23,7 @@ from .models import Payload, Profile
 KEYS = "ai_buddy_private.ai_credentials"
 DEFAULTS = "ai_buddy_private.ai_defaults"
 METADATA = "provider, model, suffix, validated_at, invalid"
-ModelName = Annotated[str, StringConstraints(min_length=1, max_length=100, pattern=r"^[a-z0-9._-]+$")]
+ModelName = Annotated[str, StringConstraints(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")]
 
 
 class KeyInput(Payload):
@@ -33,6 +33,10 @@ class KeyInput(Payload):
 
 class ModelInput(Payload):
     model: ModelName
+
+
+class ModelListInput(Payload):
+    key: SecretStr | None = Field(default=None, min_length=8, max_length=1024)
 
 
 class DefaultInput(Payload):
@@ -109,7 +113,10 @@ class Credentials:
             rows = await many(conn, f"select {METADATA} from {KEYS} order by provider")
             selected = await one(conn, f"select provider from {DEFAULTS}")
         return {
-            "catalog": [{"id": provider, "name": NAMES[provider], "models": models} for provider, models in MODELS.items()],
+            "catalog": [{"id": provider, "name": NAMES[provider], "models": [
+                *models, *[model_for(provider, row["model"]) for row in rows
+                           if row["provider"] == provider and row["model"] not in {model.id for model in models}],
+            ]} for provider, models in MODELS.items()],
             "connections": [{"provider": row["provider"], "model": row["model"], "masked": "••••" + row["suffix"],
                              "validated_at": row["validated_at"], "status": "invalid" if row["invalid"] else "connected"}
                             for row in rows],
@@ -168,6 +175,26 @@ def credential_routes(auth):
     @router.get("/connections")
     async def read(request: Request, identity: Identity):
         return await request.app.state.credentials.info(identity[0].id)
+
+    @router.post("/connections/{provider}/models")
+    async def models(provider: Provider, body: ModelListInput, request: Request, identity: Identity):
+        store = request.app.state.credentials
+        owner = identity[0].id
+        async with store.slot(owner):
+            if body.key is not None:
+                key = valid_key(body.key)
+            else:
+                async with scoped(store.pool, owner) as conn:
+                    row = await one(conn, f"select * from {KEYS} where provider = %s", (provider,))
+                    if not row:
+                        raise not_connected()
+                    key = store.keyring.decrypt(owner, row)
+            adapter = Adapter(store.client, provider, MODELS[provider][0], key)
+            return {"models": await adapter.models()}
+
+    @router.get("/connections/{provider}/models")
+    async def saved_models(provider: Provider, request: Request, identity: Identity):
+        return await models(provider, ModelListInput(), request, identity)
 
     @router.post("/connections/{provider}/validate")
     async def validate(provider: Provider, body: KeyInput, request: Request, identity: Identity):

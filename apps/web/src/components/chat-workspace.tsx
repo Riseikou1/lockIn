@@ -9,7 +9,7 @@ import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import { api, apiStream, errorText, uploadFile, type Course, type Material } from '@/lib/api';
-import type { Connections, Provider, Scope, Thread, Turn } from '@/lib/chat';
+import type { Connections, Model, Provider, Scope, Thread, Turn } from '@/lib/chat';
 import { useLocale } from '@/lib/locale';
 import { useResource } from '@/lib/use-resource';
 import { locationText, type Processing } from '@/lib/knowledge';
@@ -63,13 +63,20 @@ export function ChatWorkspace({ context, initialThread }: { context?: Context; i
   const connected = connections.data?.connections.filter((item) => item.status === 'connected') ?? [];
   const activeProvider = provider ?? connections.data?.default_provider ?? undefined;
   const connection = connected.find((item) => item.provider === activeProvider);
-  const catalog = connections.data?.catalog.find((item) => item.id === activeProvider);
+  const available = useResource<{ models: Model[] }>(connection ? `/ai/connections/${activeProvider}/models` : null);
+  const catalogs = connections.data?.catalog.map((item) => {
+    if (item.id !== activeProvider || !available.data) return item;
+    const models = available.data.models;
+    const saved = item.models.filter((choice) => choice.id === connection?.model && !models.some((entry) => entry.id === choice.id));
+    return { ...item, models: [...saved, ...models] };
+  });
+  const catalog = catalogs?.find((item) => item.id === activeProvider);
   const actualModel = model || connection?.model || '';
   const canSeeImages = !!catalog?.models.find((item) => item.id === actualModel)?.vision;
   const needsConsent = currentScope !== 'general' || attachments.length > 0;
   const allTurns = history.data ?? [];
   const visible = live ? [...allTurns.filter((item) => item.id !== live.id), live] : allTurns;
-  const blocked = running || uploading || !connection || (needsConsent && !documentConsent)
+  const blocked = running || uploading || available.loading || !connection || (needsConsent && !documentConsent)
     || (currentScope !== 'general' && !currentTarget);
 
   useEffect(() => () => { run.current?.controller.abort(); }, []);
@@ -306,7 +313,7 @@ export function ChatWorkspace({ context, initialThread }: { context?: Context; i
                 setProvider(next as Provider); setModel(nextModel); setDocumentConsent(false); setVision(false);
               }}>
               {!connection && <option value="" disabled>{t('Select provider', '제공자 선택')}</option>}
-              {connections.data?.catalog.filter((item) => connected.some((saved) => saved.provider === item.id)).flatMap((item) =>
+              {catalogs?.filter((item) => connected.some((saved) => saved.provider === item.id)).flatMap((item) =>
                 item.models.map((choice) => <option key={choice.id} value={`${item.id}/${choice.id}`}>{item.name} · {choice.name}</option>))}
             </select>}
             <div className="chat-send">

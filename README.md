@@ -4,6 +4,8 @@ LockIn is a private English and Korean study workspace. Upload study materials, 
 
 Connect an OpenAI, Claude, or Gemini API key under **Settings → AI access**. The provider bills your account directly. LockIn Pro displays a proposed $9.99 monthly plan and an informational coming-soon dialog.
 
+Enter your key and choose **Load available models** to fetch your provider account's current chat models. Saved connections load their models automatically in Settings and AI Chat. You can also choose **Enter a model ID…** for aliases or fine-tuned models. Loading models does not save a draft key or generate billable inference; save the connection to validate model access. Availability and supported features depend on the provider and model.
+
 ## Run locally
 
 Requirements include Node.js 22, Python 3.13, uv, Docker for a disposable Supabase stack, and the PostgreSQL `psql` client.
